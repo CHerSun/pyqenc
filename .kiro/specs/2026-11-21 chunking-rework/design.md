@@ -5,15 +5,15 @@
 - Created: 2026-11-21
 - Completed:
 
-Replaces the threshold-based scene detection with a two-mode statistical
-chunking. Research basis: `research.md` (same folder). Algorithm
-reference, as implemented: `algorithm.md` (same folder). The
-research-phase splitter it replaced, not implemented:
-`algorithm-window-mean.md` (same folder).
+Replaces the threshold-based scene detection with statistical chunking.
+Research basis: `research.md` (same folder). Algorithm reference, as
+implemented: `algorithm.md` (same folder). The parked work on the
+encoder's own measurements: `slow-chunking.md` (same folder).
 
-REVISED 2026-11-23 to the implemented design. The 2026-11-21 draft
-specified a different splitter and duration-based length keys; what the
-draft said and why each piece was replaced is recorded under
+REVISED 2026-11-23 to the implemented design, and 2026-11-28 to a single
+scoring (the slow mode removed). The 2026-11-21 draft specified a
+different splitter and duration-based length keys; what the draft said
+and why each piece was replaced is recorded under
 [Design history](#design-history).
 
 ## Goals
@@ -21,7 +21,6 @@ draft said and why each piece was replaced is recorded under
 - Encoding scenes: segments homogeneous in encoding difficulty.
 - No detector threshold and no opaque per-source value: the end-user
   tunes one key — the minimum scene length, in frames.
-- Both modes share ONE splitter; only the scoring differs.
 - Stability — carried over from the draft; delivered in practice, not by
   construction. The draft asked for a nested cut family: a re-tune only
   subdivides, boundaries never move or vanish. The descent offers
@@ -37,28 +36,21 @@ draft said and why each piece was replaced is recorded under
 - No change to `build_chunks`, recovery, or downstream phases (the boundary
   list remains the only contract; scenario injection proved the existing
   sidecar shape carries new boundaries unchanged).
-- The probe phase stays metadata-only — the slow-mode probe encode is
-  chunking's own work, not probe's.
-- No per-frame trace persistence in sidecars: traces are workspace
-  intermediates (cleanup-level governed); sidecars store mode + results.
+- No per-frame trace persistence in sidecars: the content-score trace lives
+  in memory until the split is done; sidecars store the minimum length +
+  results.
 
 ## Architecture — separation of concerns
 
-Three seams inside ChunkingPhase:
+Two seams inside ChunkingPhase:
 
-1. **Scoring provider** (selected by `chunking.mode`):
-   - `fast` (default): one decode pass producing the per-frame
-     content-score trace. PySceneDetect is used purely as a scorer (its
-     stats manager); its cut-decision logic is not consumed anywhere and
-     no detector threshold exists in the pipeline.
-   - `slow`: the content trace plus a probe encode (h265 ultrafast,
-     fixed CRF, full res) measured against the source, giving three
-     extra per-frame feature traces: PSNR, SSIM and
-     `log1p(packet size in bytes)`. Cost ≈ real-time on the source
-     (measured: a couple of hours for a 92-min 1080p movie at 2 cores).
-2. **Splitter** (mode-independent, pure function —
-   `pyqenc.chunking_split.split_boundaries(content, pts, min_scene_length,
-   extra_traces)`): the causal-Hampel descent.
+1. **Content scoring** (`content_scoring`): one decode pass producing the
+   per-frame content-score trace. PySceneDetect is used purely as a
+   scorer (its stats manager); its cut-decision logic is not consumed
+   anywhere and no detector threshold exists in the pipeline.
+2. **Splitter** (pure function —
+   `pyqenc.chunking_split.split_boundaries(content, pts, min_scene_length)`):
+   the causal-Hampel descent.
    - **Significance**: per-frame causal Hampel z — each frame against
      the 12 frames strictly before it (local median and 1.4826·MAD
      scale). Direction-biased like the content scorer itself, so a ramp
@@ -71,13 +63,10 @@ Three seams inside ChunkingPhase:
    - **Descent**: top-down. Each chunk is offered its frames in
      descending content score; the first candidate at least
      `min_scene_length` frames from both chunk edges whose significance
-     (max over features) clears the bar (k = 3) splits it; both children
-     repeat. A chunk with no qualifying candidate is statistically
-     uniform and stays whole at any length — there is no target-length
-     pass and no forced split.
-   - **Extra features** (slow mode): PSNR/SSIM/log-bits enter the same
-     descent as ungated, scale-free Hampel z, OR-maxed with the guarded
-     content z.
+     clears the bar (k = 3) splits it; both children repeat. A chunk
+     with no qualifying candidate is statistically uniform and stays
+     whole at any length — there is no target-length pass and no forced
+     split.
    - **Anchoring**: every boundary is the exact frame that fired and
      carries its PTS from the extraction timestamps index.
    - **Frame alignment**: the frame axis is the pipeline's. Its length
@@ -88,18 +77,17 @@ Three seams inside ChunkingPhase:
      OpenCV backend estimates it from the container duration (the longest
      stream's, which can outlast the video: 9528 against 9526 on the
      reference source). A decoder that falls short of the index's frames
-     or scores past them fails the phase, and so does any provider trace
-     of another length; nothing is trimmed or padded. The index's
+     or scores past them fails the phase, and so does a content trace of
+     another length; nothing is trimmed or padded. The index's
      end-of-stream entry is told from a frame line in one place
-     (`utils/timestamps.py`). Probe packet sizes are ordered by
-     presentation timestamp for the same reason.
+     (`utils/timestamps.py`).
    - The significance bar and the guards are algorithm constants
      (`pyqenc/chunking_split.py`), not config. The lookback lives in
      `constants.py` because it is also the config minimum's bound.
-3. **Phase wiring**: ChunkingPhase runs provider → splitter, prepends
-   the stream-start boundary, and persists mode + minimum length +
-   scenes to `chunking.yaml`. No interior boundaries → the whole video
-   is one chunk.
+3. **Phase wiring**: ChunkingPhase runs scoring → splitter, prepends
+   the stream-start boundary, and persists the minimum length + scenes
+   to `chunking.yaml`. No interior boundaries → the whole video is one
+   chunk.
 
 A simpler neighbor-gap guard (`score − max(prev, next) > 10`) produced
 an identical boundary set on the reference source. Not adopted: a
@@ -112,7 +100,7 @@ average still sees. It is documented at `centered_jump` in the module.
 
 | key | status | default | meaning |
 |---|---|---|---|
-| `mode` | new | `fast` | `fast` \| `slow` (extensible for future modes) |
+| `mode` | REMOVED 2026-11-28 | — | the slow mode retired; one scoring needs no mode key |
 | `min_scene_length` | kept — the pre-rework key and unit (frames); default 24 → 15; lower bound: the splitter's lookback (`HAMPEL_LOOKBACK`, 12) | `15` | hard minimum segment length in FRAMES — the only length ruler |
 | `scene_threshold` | REMOVED | — | replaced by the statistical significance bar (an algorithm constant) |
 
@@ -120,41 +108,39 @@ The draft's duration-based keys (`min_scene_duration`, 1.0 s, and
 `target_scene_duration`, 15.0 s) were never shipped. Frames were kept
 because the splitter's legality check is a frame count and the value is
 consumed downstream by per-chunk measurement. The target was dropped
-because the descent has no target-length pass in either mode. The
+because the descent has no target-length pass. The
 minimum's lower bound is the splitter's lookback, read from the same
 constant (`HAMPEL_LOOKBACK`): a shorter minimum would let a chunk's
 significance reach into the previous chunk.
 
-The default 15 is the value the fast mode was validated with (boundary
+The default 15 is the value the splitter was validated with (boundary
 detection against the full visual inspection). Whether 15-frame chunks
 hold up for per-chunk statistics is part of the validation run.
 
-Probe operating point (slow mode) stays internal constants for now — it is
-a scoring calibration, not a user surface; revisit if a need appears.
-
 CLI: `--scene-threshold` / `--scene-min-length` are replaced by
-`--chunking-mode {fast,slow}` and `--min-scene-length FRAMES` (same
-one-flag-one-meaning rule as the rest of the CLI).
+`--min-scene-length FRAMES` (same one-flag-one-meaning rule as the rest of
+the CLI).
 
 ## Sidecar (`chunking.yaml`)
 
-Persists: source fingerprint (unchanged), `mode`, `min_scene_length`,
-`scenes` (PTS-anchored, frames + timestamps as today). Invalidation: a
-change of either parameter key re-detects (same semantics as the old
-threshold key); a sidecar written before the rework fails validation
-and re-detects. The significance bar and the guards are algorithm
-constants, not config — they are not invalidation keys.
+Persists: source fingerprint (unchanged), `min_scene_length`, `scenes`
+(PTS-anchored, frames + timestamps as today). Invalidation: a change of
+the parameter key re-detects (same semantics as the old threshold key); a
+sidecar written before the rework fails validation and re-detects, while
+one that still carries the retired `mode` key loads unchanged. The
+significance bar and the guards are algorithm constants, not config —
+they are not invalidation keys.
 
 ## Where the change belongs
 
 - `pyqenc/chunking_split.py` (new): the splitter as a pure function.
-- `pyqenc/phases/chunking.py`: scoring providers + splitter wiring + the
+- `pyqenc/phases/chunking.py`: content scoring + splitter wiring + the
   sidecar keys; `detect_scenes()` retired.
 - `pyqenc/app_config.py` + `default_config.yaml`: the config keys above.
 - `pyqenc/cli.py`: flag changes.
 - Tests: property suite for the splitter (minimum-length gaps in frames,
   Σ counts telescope, PTS anchoring, termination, ramp and ramp-onset
-  rejection, extra-feature firing) + provider smoke tests.
+  rejection) + a scoring smoke test.
 - Docs: `docs/glossary.md`, `docs/architecture.md`, `docs/cli-reference.md`.
 
 ## Companion fixes (land independently, regardless)
@@ -223,11 +209,8 @@ constants, not config — they are not invalidation keys.
    stock's cut at 806.875 s (content 31.35, z 3.37), leaving a 20 s
    window below bar. The user confirmed that cut by eye; the bar was
    lowered to 3.
-6. **Slow mode — not validated.** The draft's replay gate (reproduce the
-   −4.5% ladder set) and the movie-scale A/B (−2.21%) measured the
-   retired Welch splitter with the detector cut list as its base; they
-   do not transfer to the descent with ungated codec-trace features.
-   Slow mode needs its own ground truth and gate.
+6. **Slow mode — parked 2026-11-27, removed 2026-11-28.** It was never
+   validated; where the work stands is `slow-chunking.md`.
 7. **Rerun with the bar of 3** on the movie source, same settings and
    the same shared attempts store. RESULT 2026-11-24: merged 6735.0 MiB
    (−0.88% against stock, −0.05% against the bar of 4), 132,336 frames
@@ -240,51 +223,6 @@ constants, not config — they are not invalidation keys.
    minima equal their winner floors; the merged VMAF minimum is the
    same chunk-first frame as above (TODO §171).
 
-## Slow mode — state of the work (2026-11-24)
-
-Coded, not validated, and its method not yet settled.
-
-**As coded** (`slow_scoring` in `phases/chunking.py`): a probe encode
-(h265 ultrafast, fixed CRF, full res, no crop) is measured against the
-source for per-frame PSNR and SSIM; per-packet byte sizes, ordered by
-PTS, give the third trace. All four traces — content first — go through
-the same descent as fast mode: PSNR, SSIM and log-bits enter as ungated
-causal Hampel z, OR-maxed with the guarded content z. The probe encode
-and its traces are workspace intermediates under `chunking/`. It runs
-end to end on the reference sample; nothing more is known about it.
-
-**What the research established for codec traces** (`research.md`,
-`algorithm-window-mean.md`): the probe trio sees what the content score
-cannot — on the short source the movement-to-grain transition near
-11.7 s and the difficulty cliff near 05:15 produce no content event.
-Difficulty (bits) and fragility (PSNR/SSIM) are independent, so all
-three features are needed. The two-window splitter on these traces, on
-the content detector's cut list as its base, measured −4.5% on the
-short source and −2.21% on the movie.
-
-**To settle first — which method:**
-
-- The coded shape: the fast descent with the codec traces as extra
-  features.
-- The two-window splitter on the codec traces, the research-validated
-  reference, on top of the fast-mode boundary set.
-
-The research's slow design used the content detector's cut list as its
-base. That list is used nowhere now; the base is the fast-mode result.
-
-**Known hazards of the coded shape:**
-
-- The extra features have no raw guard: a nearly flat stretch of a codec
-  trace gives a tiny deviation a large z.
-- The probe's frame rate is derived from the PTS axis; the rest of the
-  pipeline passes the stream's declared fraction.
-- The probe costs about real time on the source.
-
-**Ground truth:** the short source's visual marks cover content-visible
-breaks; its codec-only transitions are not yet marked. The validated
-prototype (`stat_split.py`) and the research traces are in the research
-workspace, not in the repo.
-
 ## Design history
 
 - **2026-11-21 — draft.** Splitter: measure-once sliding Welch t over
@@ -293,8 +231,8 @@ workspace, not in the repo.
   anchoring. Base layer: the detector's cut list in slow mode only; in
   fast mode the tree over the content trace was the whole boundary set.
   Config: duration-based `min_scene_duration` (1.0 s) and
-  `target_scene_duration` (15.0 s). The retired splitter's full text is
-  kept in `algorithm-window-mean.md`.
+  `target_scene_duration` (15.0 s). The retired splitter's statistic is
+  summarized in `slow-chunking.md`.
 - **2026-11-22 — fast-mode gate run failed.** 28 interior boundaries
   against the stock chunking's 107, misplaced. Cause: the content score
   is an impulse/event signal and the Welch t is a level-shift statistic
@@ -318,3 +256,9 @@ workspace, not in the repo.
   cut at 806.875 s: content 31.35, jump 20.4, z 3.37). At 3 the movie
   source gains 10 boundaries — all content 20–44 and jumps 13–28, four
   of them stock's own — and the short source is unchanged.
+- **2026-11-27/28 — slow mode parked and removed.** After a review of
+  the codec traces against the validated breaks (a few extra breaks,
+  candidate sets unstable with the rule's settings) the user parked the
+  work. The mode, its scoring, the probe workspace and the codec
+  features of the splitter left the code, and with them the `mode` key
+  of the config, the CLI and the sidecar. Standing: `slow-chunking.md`.

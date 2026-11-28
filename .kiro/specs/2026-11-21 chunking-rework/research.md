@@ -5,13 +5,14 @@ Research period: 2026-11-13 → 2026-11-21. Sources: a 6.6-min animation short
 ("test2"), plus offline census traces for three more movies (91–128 min).
 Full working record: the research workspace `PLAN.md` (not in the repo).
 
-Status (2026-11-23): this is the record of the research phase, kept as
+Status (2026-11-28): this is the record of the research phase, kept as
 written. Four things in it no longer describe the product:
 
 - "The final algorithm" below is the window-mean splitter, which is not
   implemented. Its fast-mode variant failed its gate run on 2026-11-22
   and was replaced by the causal-Hampel descent (`algorithm.md`); the
-  window-mean reference is kept in `algorithm-window-mean.md`.
+  statistic of the window-mean splitter is summarized in
+  `slow-chunking.md`.
 - The results below (−4.5%, −2.21%) were measured for that splitter with
   the content detector's cut list as its base layer; they do not transfer
   to the implemented one.
@@ -19,9 +20,9 @@ written. Four things in it no longer describe the product:
   readings at merge — was retracted on 2026-11-22 (measurement sanctity
   ruling). The merged-vs-winner consistency invariant in `design.md`
   replaced it.
-- The content detector's cut list, the "base layer" below, is no longer
-  used anywhere. For slow mode the fast-mode boundary set now plays that
-  role (`design.md`, "Slow mode — state of the work").
+- The content detector's cut list (the "base layer" below) and the slow
+  mode this record plans around are not in the product. The slow work was
+  parked on 2026-11-27; where it stands is `slow-chunking.md`.
 
 ## Motivation
 

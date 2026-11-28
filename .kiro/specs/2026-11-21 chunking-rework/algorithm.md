@@ -6,22 +6,15 @@
 - Completed:
 
 Implementable specification of the boundary-selection algorithm that is
-implemented in `pyqenc/chunking_split.py`: the causal-Hampel descent. One
-splitter for both modes; fast mode feeds it the content score alone,
-slow mode adds the probe encode's traces.
-
-It replaces the two-window splitter this spec started from, which is not
-implemented and is kept in `algorithm-window-mean.md`. Nothing in this
-file reuses that design's values.
+implemented in `pyqenc/chunking_split.py`: the causal-Hampel descent. It
+is fed the content score alone; the parked work on feeding it the
+encoder's own measurements is `slow-chunking.md`.
 
 ## Inputs
 
 - **Content trace**: the per-frame content score, from one decode with
   the detector used purely as a scorer (its cut logic never runs). Frame
   0 has no predecessor and scores 0.
-- **Extra traces** (slow mode only): per-frame PSNR, SSIM and
-  `log1p(packet size in bytes)` from the probe encode, aligned by frame
-  index with the content trace.
 - **PTS axis**: the per-frame presentation timestamps in seconds, read
   from the extraction timestamps index. This is the pipeline's frame
   axis: its length is the frame count, the scorer must deliver one score
@@ -54,14 +47,13 @@ in `chunking_split.py`:
 4. `scale` = `max(1.4826 · mad, 1e-9)`; `z_i = |x_i − median| / scale`.
 
 **Content guards** (raw score units, a guard and not a ruler). The
-content feature's z counts only where both hold:
+content score's z counts only where both hold:
 
 - `x_i ≥ 15`;
 - `jump_i ≥ 10`, with `jump_i = |x_i − mean(x[i−3 .. i+3])|`, the window
   clipped at the ends.
 
-**Combined significance** = the content feature's guarded z, then the
-element-wise maximum with each extra trace's ungated z.
+**The significance** of a frame is its content score's guarded z.
 
 Why it is built this way:
 
@@ -124,8 +116,8 @@ Properties:
 
 ## Known behavior on the reference source
 
-Validated for fast mode against a full visual inspection (111
-must-break, 5 optional, 8 must-not-break groups): 115 boundaries — all
+Validated against a full visual inspection (111 must-break, 5 optional,
+8 must-not-break groups): 115 boundaries — all
 111 must-break groups plus 4 optional, none in a must-not-break group,
 none unaccounted for.
 
@@ -137,8 +129,8 @@ none unaccounted for.
 - **Blind to encoding-only transitions**: a movement-to-grain transition
   near 11.7 s, and the 39.5 s mixed segment 05:06–05:45 with its
   difficulty cliff near 05:15, show no event in the content score and are
-  not cut. The content score is the ceiling for fast mode; these are slow
-  mode's task.
+  not cut. The content score is the ceiling of what chunking sees; the
+  parked work on the encoder's own measurements is `slow-chunking.md`.
 - **The bar matters at movie scale**: on the 92-min source the bar
   changes the boundary count (2 → 8: 849 → 804, against 804 for stock
   chunking), unlike on the short source. At the bar of 3 the source
@@ -165,20 +157,3 @@ floor subsumed gives an identical boundary set on the reference source.
 Not adopted: a two-neighbor gate can swallow a fast blend of about three
 frames that the centered seven-frame average still sees. It is noted at
 `centered_jump` in the module.
-
-## Slow mode — coded, not validated
-
-The same descent with PSNR, SSIM and log-bits as extra traces, entered
-as ungated z. This is the shape the code has; it is not yet the shape
-slow mode will ship with. Open points:
-
-- **Which method** is not settled: this shape, or the two-window
-  splitter on the codec traces that the research validated
-  (`algorithm-window-mean.md`), on top of the fast-mode boundary set.
-  State of the work: `design.md`, "Slow mode — state of the work".
-- Nothing has been validated: the window-mean splitter's codec-trace
-  results do not transfer to this shape.
-- The extra features carry no raw guard. A nearly flat stretch of a
-  codec trace gives a tiny deviation a large z.
-- The probe's frame rate is derived from the PTS axis where the rest of
-  the pipeline uses the stream's declared fraction.
