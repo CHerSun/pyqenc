@@ -1117,7 +1117,61 @@ Harness note: the merged-vs-winner consistency check exists only as scratch scri
 
 ---
 
-## Last known = 171
+## 172. Review video — per-frame measures and chunk breaks drawn over the source (generic, in prod code)
+
+The chunking research has a standalone review tool (`scripts/review_encode.py`): the whole movie re-encoded ultrafast at a fixed CRF with, drawn on every frame, a running timecode and frame number, every listed boundary (colored border + label) and a scrolling strip of per-frame traces. One pass over it was the most productive review instrument of that work — it showed wrong boundaries and missed ones alike. Proposal (user, 2026-11-27): view ANY video like this, as an end user, not only from a dev script — move the drawing into prod code as one generic method.
+
+Inputs:
+
+- Measures to plot: all of equal length, the video's frame count. Each with a range (default: its own min-max) and a color (default: a predefined palette, up to 8 colors).
+- Breakpoints: any number of lists of any length (a list of lists), each list its own color.
+- Distinct coloring and labels for both — one label set for measures, one for breakpoints.
+- Base layer: the source re-encoded ultrafast at a fixed CRF (an argument; default say 25), everything drawn on top.
+
+Use cases:
+
+- The research script: any video, any wanted chunking algorithms — each gives its own breakpoints in its own color. It collects and processes the data, then calls the generic method.
+- From a real run — the main CLI `measure` intent, or a sub-item of the Merge phase behind a flag: the merged video's per-frame metrics (vmaf, psnr, ssim, vif) and its bitrate, plus the actual chunk breaks.
+
+What the script does today (all of it carries over):
+
+- Three processes in a pipe: ffmpeg decodes the source into the process, OpenCV draws on each frame, a second ffmpeg encodes the canvas (libx264 ultrafast, CRF 20; the audio is re-encoded to AAC or dropped). The strip is one pre-computed pixel row per trace, cleared and redrawn every frame.
+- Cost on the short sample (9,526 frames, 6.6 min, 2 pinned cores, machine under load): 6 min to draw and encode; the ultrafast h265 probe encode of the same source 20 min, its PSNR/SSIM pass 6 min.
+- Gotchas met on the way: ffprobe's default output is not in the requested order (ask for JSON); filtergraph options need second-level escaping (a fontfile path's colon; no colons in drawtext text); a window statistic must be shown as an event on its peak frame — continuous values read as misaligned.
+
+Questions to think about:
+
+- Where it lives and how it is reached: module and public function (`api-architecture.md`), the CLI surface (a `measure` flag or a Merge sub-item), config keys (on/off, CRF, which measures, palette).
+- How it draws: in-process with OpenCV — today only a transitive dependency (scenedetect) — or through ffmpeg filters. An OpenCV import in prod is a dependency decision (`dependencies.md`).
+- The data of a real run: per-frame metric vectors exist in the measurer (subsampled when sampling > 1 — the index mapping lives there); the bitrate of the merged output is its ffprobe packet sizes; which crop or scale the base layer uses.
+- Output: where the file goes (next to the merged output), its name, its cleanup level (deliverable or intermediate).
+- Spec-sized (public surface, 3+ files): spec first, then branch + PR.
+
+---
+
+## 174. Fast chunking fails on a source where scenedetect's frame numbers collide (one frame in three unscored)
+
+Found 2026-11-27 while preparing review videos; not run through the pipeline — shown on the first 5 seconds of the source with the same classes and calls the scorer makes.
+
+Where and why (the 107-minute 10-bit HEVC sample — five audio tracks, three subtitle tracks, a second `mjpeg` video stream):
+
+- scenedetect's OpenCV backend derives a frame's number from OpenCV's `CAP_PROP_POS_MSEC` (the timestamp), rounded to the frame rate. On this source OpenCV reports every timestamp half a frame late: 21, 63, 104, 146 ms for frames whose container pts are 0, 42, 83, 125 ms. At 24 fps that rounds to 1, 2, 2, 4, 5, 5, 7, 8, 8…
+- So two consecutive frames get the same number and the next number is never used. In the stats manager one frame in three has no score, frame 1 among them; of a colliding pair the later frame overwrites the earlier one.
+- `content_scoring` asks for frame 1 and raises RecoveryError ("The content decoder scored no frame 1 of the N frames in the PTS index") — the chunking phase fails on this source.
+- Not reproduced on the other samples (h264 1080p24 and two HEVC 23.976): their numbers run 0, 1, 2, 3… What makes OpenCV offset the timestamps on this file is not established — its container start (0) and whole-millisecond pts look like the others'.
+- Bycatch: the research census's content trace for this sample is the collided one (102,517 distinct frame numbers for 153,776 frames); every census figure computed from it is off.
+
+What works: keying the scores by the decoded-frame counter (`CAP_PROP_POS_FRAMES` − 1) instead of the timestamp. Every frame scored (checked on 5 seconds), and on two other samples the scores are identical to the timestamp-keyed decode (119 of 119 each).
+
+Questions to think about:
+
+- Where the fix lives: a `VideoStreamCv2` subclass in prod whose `position` is the counter (it is an overridable property), a wrapper around `detect_scenes`, or the PyAV backend (a new dependency — `dependencies.md`).
+- Whether the scorer should not depend on the library's frame numbering at all — frames fed from an ffmpeg pipe, counted by the pipeline.
+- Keep the exact-frame-count guard as it is: it is what turns this into a loud failure instead of a silently wrong trace.
+
+---
+
+## Last known = 174
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
