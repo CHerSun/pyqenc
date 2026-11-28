@@ -1,11 +1,9 @@
 """ChunkingPhase — scene boundaries → timestamp-window chunks.
 
-Two-mode statistical chunking (spec ``2026-11-21 chunking-rework``): a
-mode-dependent scoring provider produces per-frame feature traces (the
-content score always first; slow mode appends the probe encode's codec
-traces), one shared splitter (:mod:`pyqenc.chunking_split` — the
-causal-Hampel descent) selects boundaries from them, and the phase
-persists the result. Direct-from-source model (spec
+Statistical chunking (spec ``2026-11-21 chunking-rework``): one decode
+scores every frame's content, the splitter (:mod:`pyqenc.chunking_split` —
+the causal-Hampel descent) selects boundaries from the content-score
+trace, and the phase persists the result. Direct-from-source model (spec
 ``2026-09-25 file-stream-model``): chunks are
 :class:`~pyqenc.stream_model.VideoStreamChunk` windows over the source's
 extended video stream — no files are produced, no per-chunk sidecars are
@@ -17,34 +15,24 @@ from the boundary frames (the last chunk closes against the source total) —
 """
 # CHerSun 2026
 
-import asyncio
 import logging
-import math
 import os
-import shutil
-import subprocess
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import BaseModel
 from scenedetect import ContentDetector, SceneManager, StatsManager, open_video
 
-from pyqenc.app_config import ChunkingMode
 from pyqenc.app_metrics import AppMetricKey
 from pyqenc.chunking_split import split_boundaries
-from pyqenc.constants import CHUNKING_WORKSPACE_DIR
 from pyqenc.models import (
     ArtifactState,
-    CleanupLevel,
-    CropParams,
     PhaseOutcome,
     SceneBoundary,
     SizedFingerprintYaml,
 )
 from pyqenc.phase import (
     Artifact,
-    FinalizeContext,
     Phase,
     PhaseRegistry,
     PhaseResult,
@@ -54,18 +42,11 @@ from pyqenc.phase import (
 from pyqenc.phases.extraction import ExtractionPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.probe import ProbePhase
-from pyqenc.quality import run_metrics
-from pyqenc.quality_metrics import MetricType
 from pyqenc.stream_model import (
     ExtendedVideoStream,
     VideoStreamChunk,
 )
-from pyqenc.utils.alive import AdvanceState, ProgressBar, alive_bar
-from pyqenc.utils.ffmpeg_runner import (
-    FFmpegInput,
-    FFmpegRequest,
-    run_ffmpeg,
-)
+from pyqenc.utils.alive import alive_bar
 from pyqenc.utils.log_format import fmt_key_value_table
 from pyqenc.utils.timestamps import parse_frame_timestamps
 from pyqenc.utils.yaml_utils import load_model, save_model
@@ -100,14 +81,14 @@ class SceneRecord(BaseModel):
 
 
 class ChunkingSidecar(BaseModel):
-    """The ``chunking.yaml`` slice: scene boundaries + the detection keys.
+    """The ``chunking.yaml`` slice: scene boundaries + the detection key.
 
     Chunk windows are derived from these boundaries plus the stream duration
     at load time — no per-chunk records, no per-chunk sidecars.
 
     Keys (spec 2026-10-07, Req 26/31; reworked 2026-11-21): the source
-    identity (fingerprint only) and the three detection parameters — a
-    change in any re-detects (identity: catastrophic per Req 33; params:
+    identity (fingerprint only) and the detection parameter — a change in
+    either re-detects (identity: catastrophic per Req 33; the parameter:
     automatic re-detect, Req 45). An absent key (legacy sidecar) is unknown,
     never a mismatch (Req 32).
 
@@ -116,8 +97,6 @@ class ChunkingSidecar(BaseModel):
                                required; a sidecar missing it fails
                                validation → absent → re-detection (Req 32
                                amended 2026-10-10).
-        mode:             The scoring regime the boundaries were detected
-                          under.
         min_scene_length: The hard minimum segment length (frames) in
                           force at detection.
         scenes:           Scene boundaries in order; the first is the
@@ -125,13 +104,12 @@ class ChunkingSidecar(BaseModel):
     """
 
     source:           SizedFingerprintYaml
-    mode:             ChunkingMode
     min_scene_length: int
     scenes:           list[SceneRecord]
 
 
 # ---------------------------------------------------------------------------
-# Scoring providers — the mode-dependent seam
+# Content scoring — the decode seam
 # ---------------------------------------------------------------------------
 
 SCORER_ONLY_THRESHOLD: float = 1e9
@@ -142,57 +120,18 @@ stats manager. No detector threshold exists anywhere in the pipeline."""
 CONTENT_SCORE_METRIC: str = "content_val"
 """PySceneDetect's stats-manager key for the per-frame content score."""
 
-PROBE_CODEC: str = "libx265"
-"""The slow mode's probe codec."""
-PROBE_PRESET: str = "ultrafast"
-"""The slow mode's probe preset — a difficulty trace, not a deliverable."""
-PROBE_QUALITY: str = "23"
-"""The slow mode's fixed probe CRF (internal calibration, not a user
-surface)."""
-PROBE_PIXEL_FORMAT: str = "yuv420p10le"
-"""The slow mode's probe pixel format (matches the project encoding norm)."""
-PROBE_X265_PARAMS: str = "log-level=error"
-"""The slow mode's probe x265 verbosity — the probe runs inside a progress
-bar; encoder spam is noise."""
-PROBE_FILENAME: str = "probe.mkv"
-"""The slow mode's probe encode file name (inside the chunking workspace)."""
-PROBE_METRIC_PREFIX: str = "probe."
-"""The output prefix for the probe's PSNR/SSIM stats files (the workspace
-is chunking-owned; a fixed prefix keeps the intermediates debuggable)."""
-PSNR_LOSSLESS_CAP: float = 100.0
-"""PSNR cap for lossless frames (ffmpeg logs ``inf``): the 0–100 normalized
-scale's lossless end, as the probe measurement's per-frame values feed the
-splitter's float arithmetic."""
 
-PROBE_ENCODE_ARGS: tuple[str | os.PathLike, ...] = (
-    "-c:v",        PROBE_CODEC,
-    "-preset",     PROBE_PRESET,
-    "-crf",        PROBE_QUALITY,
-    "-pix_fmt",    PROBE_PIXEL_FORMAT,
-    "-x265-params", PROBE_X265_PARAMS,
-)
-"""The slow mode's probe encode stage (full res, no crop — the probe
-measures difficulty regimes, not delivery pixels)."""
+def content_scoring(
+    stream:     ExtendedVideoStream,
+    frame_count: int,
+) -> list[float]:
+    """The content-score trace: one decode scores every frame of the source.
 
-
-@dataclass(frozen=True)
-class ScoringResult:
-    """One scoring provider's output for the splitter.
-
-    Attributes:
-        traces: Per-feature per-frame values, aligned by frame index over
-                the source; the FIRST trace is always the content score
-                (the splitter's primary feature — offer order and raw
-                guards are defined in its units). The provider owns the
-                rest of feature construction (the slow mode's bits trace
-                is ``log1p``-transformed packet byte sizes).
-    """
-
-    traces: list[list[float]]
-
-
-def _content_decode(source: Path, frame_count: int) -> list[float]:
-    """Decode once via PySceneDetect and score the pipeline's frames.
+    The content score is an EVENT signal (a spike at each cut); the
+    descent's Hampel significance consumes it directly. The detector runs
+    purely as a scorer — its threshold is impossibly high, its cut logic
+    never fires — and the per-frame score from its stats manager is the
+    trace. Frame 0 has no predecessor and scores 0.
 
     The frame axis is the pipeline's own: ``frame_count`` is the source's
     frame count as the extraction PTS index records it, and the decoder
@@ -202,16 +141,13 @@ def _content_decode(source: Path, frame_count: int) -> list[float]:
     duration (the longest stream's, which can outlast the video), so on
     some sources it differs from the frames actually decoded.
 
-    The detector runs purely as a scorer (its threshold is impossibly
-    high, its cut logic never fires); the per-frame content score from the
-    stats manager is the trace. Frame 0 has no predecessor and scores 0.
-
     Args:
-        source:     The source video path.
-        frame_count: The source's frame count (the PTS index's frame lines).
+        stream:      The source's extended video stream (reads the file).
+        frame_count: The source's frame count (the extraction PTS index's
+                     frame lines); the trace carries one entry per frame.
 
     Returns:
-        The per-frame content-score trace — one entry per pipeline frame.
+        The per-frame content score.
 
     Raises:
         RecoveryError: When the decoder has no score for one of the frames
@@ -221,6 +157,7 @@ def _content_decode(source: Path, frame_count: int) -> list[float]:
         Exception: Whatever PySceneDetect raises on decode failure — the
                    phase converts it to a typed FAILED result.
     """
+    source = stream.stream.file.path
     assert frame_count >= 1, "the PTS index carries at least the frame the phase requires"
     logger.info("Content scoring: analyzing %s", source.name)
     stats   = StatsManager()
@@ -260,171 +197,6 @@ def _content_decode(source: Path, frame_count: int) -> list[float]:
         )
     logger.info("Content scoring: %d frame(s) scored", len(trace))
     return trace
-
-
-def fast_scoring(
-    stream:     ExtendedVideoStream,
-    frame_count: int,
-) -> ScoringResult:
-    """The fast scoring provider: one decode → the content-score trace.
-
-    The content score is an EVENT signal (a spike at each cut); the
-    descent's Hampel significance consumes it directly. The detector's own
-    cut logic and threshold play no role.
-
-    Args:
-        stream:      The source's extended video stream (reads the file).
-        frame_count: The source's frame count (the extraction PTS index's
-                     frame lines); the trace carries one entry per frame.
-
-    Returns:
-        One feature trace (the content score per frame).
-
-    Raises:
-        RecoveryError: When the decoder does not score exactly the
-                       pipeline's frames.
-    """
-    return ScoringResult(traces=[_content_decode(stream.stream.file.path, frame_count)])
-
-
-def slow_scoring(
-    stream:           ExtendedVideoStream,
-    work_dir:         Path,
-    duration_seconds: float,
-    average_fps:      float,
-    frame_count:      int,
-) -> ScoringResult:
-    """The slow scoring provider: content trace + probe measurement traces.
-
-    The same method as fast mode, extended with the actually-encoded
-    evidence: a probe encode (h265 ultrafast, fixed CRF, full res, no
-    crop — chunking's own work; the probe phase stays metadata-only)
-    yields per-frame PSNR/SSIM vs the source and per-packet byte sizes as
-    extra features. The content trace leads (the splitter's primary
-    feature).
-
-    Args:
-        stream:           The source's extended video stream.
-        work_dir:         The run's work directory (hosts the chunking
-                          workspace with the probe and its traces).
-        duration_seconds: Source duration in seconds (progress bars).
-        average_fps:      The source's true average frame rate (the
-                          index-based re-timing of the measurement pass).
-        frame_count:      The source's frame count (the extraction PTS
-                          index's frame lines); the content trace carries
-                          one entry per frame.
-
-    Returns:
-        Four feature traces: [content, psnr, ssim, log-bits].
-
-    Raises:
-        RecoveryError: When the content decoder does not score exactly the
-                       pipeline's frames.
-        RuntimeError:         When the probe encode or the measurement pass
-                             fails.
-        subprocess.CalledProcessError: When the packet scan fails.
-    """
-    source    = stream.stream.file.path
-    probe_dir = work_dir / CHUNKING_WORKSPACE_DIR
-    probe_dir.mkdir(parents=True, exist_ok=True)
-    probe_path = probe_dir / PROBE_FILENAME
-
-    content = _content_decode(source, frame_count)
-
-    if probe_path.exists():
-        logger.debug("Probe encode reused: %s", probe_path.name)
-    else:
-        logger.info(
-            "Probe encoding: %s (h265 ultrafast, CRF %s, full res)",
-            source.name, PROBE_QUALITY,
-        )
-        with ProgressBar(duration_seconds, title="Chunking probe") as advance:
-            result = run_ffmpeg(
-                FFmpegRequest(
-                    inputs      = [stream.stream.as_input()],
-                    output_args = PROBE_ENCODE_ARGS,
-                    output      = probe_path,
-                ),
-                progress_callback=lambda _, out_time: advance(out_time, AdvanceState.PROGRESS),
-            )
-            advance(0, AdvanceState.COMPLETE)
-        if not result.success:
-            raise RuntimeError(
-                f"chunking probe encode failed (exit {result.returncode})"
-            )
-
-    logger.info("Probe measurement: per-frame PSNR/SSIM vs %s", source.name)
-    with ProgressBar(duration_seconds, title="Chunking measurement") as advance:
-        metrics_result = asyncio.run(run_metrics(
-            metrics         = {MetricType.PSNR, MetricType.SSIM},
-            distorted       = FFmpegInput(path=probe_path),
-            reference       = stream.stream.as_input(),
-            crop_distorted  = CropParams(),
-            crop_reference  = CropParams(),
-            scale_distorted = None,
-            scale_reference = None,
-            use_gpu         = False,
-            sampling        = 1,
-            output_prefix   = PROBE_METRIC_PREFIX,
-            cwd             = probe_dir,
-            progress_callback=lambda _, out_time: advance(out_time, AdvanceState.PROGRESS),
-            fps             = average_fps,
-        ))
-        advance(0, AdvanceState.COMPLETE)
-    if not metrics_result.success:
-        raise RuntimeError(
-            f"chunking probe measurement failed (exit {metrics_result.returncode})"
-        )
-
-    psnr = [
-        PSNR_LOSSLESS_CAP if math.isinf(value) else value
-        for value in MetricType.PSNR.info.parse_log(probe_dir / f"{PROBE_METRIC_PREFIX}psnr.log")
-    ]
-    ssim = MetricType.SSIM.info.parse_log(probe_dir / f"{PROBE_METRIC_PREFIX}ssim.log")
-    sizes = _packet_byte_sizes(probe_path)
-    return ScoringResult(
-        traces = [content, psnr, ssim, [math.log1p(size) for size in sizes]],
-    )
-
-
-def _packet_byte_sizes(probe: Path) -> list[float]:
-    """Per-frame video byte sizes of the probe encode, via ffprobe.
-
-    One packet per encoded frame, ordered by presentation timestamp — the
-    difficulty axis at fixed quality: expensive frames cost bits, cheap
-    ones do not. Presentation order is required, not stored order: with
-    reordered frames (B-frames) the two differ, and the measurement
-    traces follow presentation order.
-
-    Args:
-        probe: The probe encode path.
-
-    Returns:
-        The packet byte sizes in presentation order.
-
-    Raises:
-        subprocess.CalledProcessError: When ffprobe fails.
-        ValueError: When the output carries no packets or an unparseable
-                    one.
-    """
-    cmd: list[str | os.PathLike] = [
-        "ffprobe", "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,size",
-        "-of", "csv=p=0",
-        probe,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    packets = sorted(
-        (float(pts_time), float(size))
-        for pts_time, size in (
-            line.strip().split(",") for line in result.stdout.splitlines()
-            if line.strip()
-        )
-    )
-    if not packets:
-        raise ValueError(f"ffprobe returned no packets for the probe encode: {probe.name}")
-    return [size for _, size in packets]
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +275,7 @@ class ChunkingPhaseResult(PhaseResult):
 class ChunkingPhase(Phase[ChunkingPhaseResult]):
     """Phase object turning scene boundaries into timestamp-window chunks.
 
-    Owns the scoring providers, the splitter wiring, and the
+    Owns the content scoring, the splitter wiring, and the
     ``chunking.yaml`` boundary sidecar. The ledger emits one
     ``Artifact[VideoStreamChunk]`` row per chunk window — a virtual entity
     with no per-chunk on-disk presence, so all rows share one state
@@ -543,7 +315,6 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
     def _log_key_params(self) -> None:
         """Log the chunking phase key input params."""
         fmt_key_value_table({
-            "Chunking mode:":       self._config.chunking.mode,
             "Min scene length:":    f"{self._config.chunking.min_scene_length} frames",
         })
 
@@ -553,10 +324,10 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
         Identity key (Req 33, C-2): a persisted identity contradicting the
         live source is catastrophic — fatal without the ``--force``
         permission; with it the sidecar is wiped (boundaries of the old
-        source's timeline are never current). Detection params (Req 26/45,
-        C-1): a ``mode`` / ``min_scene_length`` change discards the
-        persisted boundaries — automatic re-detect (user-initiated config
-        edit, non-destructive: chunking owns no artifacts; the sidecar is
+        source's timeline are never current). Detection parameter (Req
+        26/45, C-1): a ``min_scene_length`` change discards the persisted
+        boundaries — automatic re-detect (user-initiated config edit,
+        non-destructive: chunking owns no artifacts; the sidecar is
         overwritten in place). Absent keys are unknown, never a mismatch
         (Req 32).
 
@@ -584,9 +355,8 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
 
         if sidecar is not None and self._params_changed(sidecar):
             logger.info(
-                "Chunking parameters changed (mode %s→%s, min scene length "
-                "%s→%s frames) — re-detecting boundaries",
-                sidecar.mode, self._config.chunking.mode,
+                "Chunking minimum scene length changed (%s→%s frames) "
+                "— re-detecting boundaries",
                 sidecar.min_scene_length, self._config.chunking.min_scene_length,
             )
             yaml_path.unlink(missing_ok=True)
@@ -626,13 +396,10 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
     def _params_changed(self, sidecar: ChunkingSidecar) -> bool:
         """Whether a detection parameter differs from the persisted key.
 
-        The detection parameters are required on the loaded sidecar (a
+        The detection parameter is required on the loaded sidecar (a
         missing key never loaded — the sidecar is absent and re-detected).
         """
-        return (
-            sidecar.mode != self._config.chunking.mode
-            or sidecar.min_scene_length != self._config.chunking.min_scene_length
-        )
+        return sidecar.min_scene_length != self._config.chunking.min_scene_length
 
     def _execute(
         self,
@@ -666,7 +433,7 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
         else:
             try:
                 with self._collector.time(AppMetricKey.CHUNKING, "score_and_split"):
-                    boundaries = self._detect_boundaries(extended, work_dir)
+                    boundaries = self._detect_boundaries(extended)
             except Exception as exc:
                 logger.exception("Scene detection failed")
                 return self._make_result(PhaseOutcome.FAILED, [], str(exc))
@@ -677,12 +444,10 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
                     for b in boundaries
                 ],
                 source           = job_result.file.payload.fingerprint,
-                mode             = self._config.chunking.mode,
                 min_scene_length = self._config.chunking.min_scene_length,
             )
             save_model(sidecar_path, sidecar)
             logger.debug("Wrote scene boundaries: %s", sidecar_path.name)
-            self._sweep_workspace(job_result.cleanup)
 
         try:
             chunks = build_chunks(boundaries, extended)
@@ -696,29 +461,24 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
             chunks=rows,
         )
 
-    def _detect_boundaries(
-        self,
-        extended: ExtendedVideoStream,
-        work_dir: Path,
-    ) -> list[SceneBoundary]:
-        """Run the scoring provider and the splitter for this run's mode.
+    def _detect_boundaries(self, extended: ExtendedVideoStream) -> list[SceneBoundary]:
+        """Run the content scoring and the splitter.
 
         The stream-start boundary (frame 0) is prepended to the splitter's
         interior boundaries — the first chunk window opens at the source
-        start regardless of what the traces say. With no interior
+        start regardless of what the trace says. With no interior
         boundaries the whole video is one chunk.
 
         Args:
             extended: The source's extended video stream.
-            work_dir: The run's work directory.
 
         Returns:
             The full boundary list, the first at the stream start.
 
         Raises:
-            RecoveryError: When the source duration is unknown (progress
-                           bars and the last window need it) or the PTS
-                           index is missing.
+            RecoveryError: When the source duration is unknown (checked
+                           before the decode — the last chunk window cannot
+                           be closed without it) or the PTS index is missing.
         """
         duration = extended.stream.info.duration_seconds
         if duration is None:
@@ -728,24 +488,23 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
             )
         pts_seconds = self._load_pts_seconds()
         frame_count = len(pts_seconds)
-        frame_period = pts_seconds[-1] / (frame_count - 1)
 
-        if self._config.chunking.mode == "fast":
-            scoring = fast_scoring(extended, frame_count)
-        else:
-            scoring = slow_scoring(
-                extended, work_dir, duration, 1.0 / frame_period, frame_count,
+        trace = content_scoring(extended, frame_count)
+        if len(trace) != frame_count:
+            raise RecoveryError(
+                f"The content trace does not match the PTS index ({frame_count} "
+                f"frames): its length is {len(trace)}. Boundaries cannot be "
+                "anchored to frames — a decoder stopped early, or the source "
+                "misreports its length."
             )
-        traces = _checked_traces(scoring, pts_seconds)
         interior = split_boundaries(
-            traces[0], pts_seconds,
+            trace, pts_seconds,
             self._config.chunking.min_scene_length,
-            extra_traces = traces[1:],
         )
         logger.info(
-            "Statistical chunking: %d boundary(ies) from %d feature trace(s) "
+            "Statistical chunking: %d boundary(ies) from the content trace "
             "(min scene %d frames)",
-            len(interior), len(traces),
+            len(interior),
             self._config.chunking.min_scene_length,
         )
         if not interior:
@@ -787,25 +546,6 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
             )
         return [value / 1000.0 for value in values]
 
-    def _sweep_workspace(self, cleanup: CleanupLevel) -> None:
-        """Delete the chunking workspace when the run sweeps intermediates.
-
-        The probe encode and its traces are consumed the moment the
-        boundaries are computed and persisted.
-
-        Args:
-            cleanup: The run's cleanup level.
-        """
-        if cleanup < CleanupLevel.INTERMEDIATE:
-            return
-        target = self._deps[JobPhase].work_dir / CHUNKING_WORKSPACE_DIR
-        if target.exists():
-            try:
-                shutil.rmtree(target)
-                logger.debug("Intermediate cleanup: deleted %s", target)
-            except OSError as exc:
-                logger.warning("Could not delete %s: %s", target, exc)
-
     def _reused_result(self, wanted: list, message: str) -> ChunkingPhaseResult:
         """Build the reused result from the cached boundaries."""
         stream = self._deps[ProbePhase].stream
@@ -844,58 +584,3 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
             message   = message,
             chunks    = chunks or [],
         )
-
-    def finalize(self, ctx: FinalizeContext) -> None:
-        """Perform end-of-run housekeeping for the chunking phase.
-
-        On deep cleanup, deletes the chunking workspace (the probe encode
-        and its traces — reproducible consumables the boundary sidecar
-        summarizes). ``chunking.yaml`` is a recovery sidecar and is left in
-        place; a cleanup failure never fails the run.
-
-        Args:
-            ctx: Pre-resolved end-of-run decisions from the runner.
-        """
-        if not ctx.deep_cleanup:
-            return
-        target = self._deps[JobPhase].work_dir / CHUNKING_WORKSPACE_DIR
-        if target.exists():
-            try:
-                shutil.rmtree(target)
-                logger.debug("deep cleanup: deleted %s", target)
-            except OSError as exc:
-                logger.warning("deep cleanup: could not delete %s: %s", target, exc)
-
-
-def _checked_traces(
-    scoring:     ScoringResult,
-    pts_seconds: list[float],
-) -> list[list[float]]:
-    """The scoring traces, verified to describe exactly the PTS index's frames.
-
-    Boundaries are frame indices into the PTS index, so every trace and
-    the index must agree on the frame count. A difference means the frames
-    cannot be matched up — a decoder that stopped early or skipped frames,
-    or a source that misreports its length — and any boundary would be
-    anchored to the wrong timestamp. Nothing is truncated or padded: the
-    phase fails instead.
-
-    Args:
-        scoring:     The scoring provider's output.
-        pts_seconds: The per-frame PTS axis.
-
-    Returns:
-        The traces, unchanged.
-
-    Raises:
-        RecoveryError: When any trace's length differs from the index's.
-    """
-    lengths = [len(trace) for trace in scoring.traces]
-    if any(length != len(pts_seconds) for length in lengths):
-        raise RecoveryError(
-            f"The scoring traces do not match the PTS index ({len(pts_seconds)} "
-            f"frames): trace lengths are {lengths}. Boundaries cannot be "
-            "anchored to frames — a decoder stopped early, or the source "
-            "misreports its length."
-        )
-    return scoring.traces

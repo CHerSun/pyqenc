@@ -77,17 +77,6 @@ class TestSplitBoundariesHappyPath:
         assert _frames(result) == [cut_at]
         assert result[0].timestamp_seconds == pts[cut_at]
 
-    def test_extra_feature_fires_without_any_content_spike(self):
-        """The slow shape: a codec-level step fires with no content cut."""
-        n = 2400
-        content = [2.0] * n                      # quiet content trace
-        codec = [5.0] * 1200 + [40.0] * (n - 1200)  # a difficulty step
-        pts = [round(i * _PERIOD, 6) for i in range(n)]
-        result = split_boundaries(
-            content, pts, min_scene_length=15, extra_traces=[codec],
-        )
-        assert _frames(result) == [1200]
-
 
 # ---------------------------------------------------------------------------
 # Properties — each named after a real failure

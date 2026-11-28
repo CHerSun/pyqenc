@@ -667,7 +667,7 @@ class TestChunkingPhaseTiming:
             _CS(
                 source=_STUB_SOURCE_FP,
                 scenes=[SceneRecord(timestamp_seconds=0.0, frame=0)],
-                mode="fast", min_scene_length=15,
+                min_scene_length=15,
             ).model_dump(),
         )
 
@@ -697,16 +697,11 @@ class TestChunkingPhaseTiming:
 
         Validates: Requirements 6.5
         """
-        from pyqenc.phases.chunking import ScoringResult
-
         outcome: dict[str, str] = {}
 
         def run(collector: AppMetricsCollector) -> None:
             phase = self._make_phase(tmp_path, collector)
-            with patch("pyqenc.phases.chunking.fast_scoring",
-                       return_value=ScoringResult(
-                           traces=[[2.0] * 640 for _ in range(1)],
-                       )):
+            with patch("pyqenc.phases.chunking.content_scoring", return_value=[2.0] * 640):
                 outcome["value"] = phase.run().outcome.value
 
         metrics   = _recorded_metrics(tmp_path, run)
@@ -740,13 +735,13 @@ class TestChunkingPhaseTiming:
             _CS(
                 source=_STUB_SOURCE_FP,
                 scenes=[SceneRecord(timestamp_seconds=0.0, frame=0)],
-                mode="fast", min_scene_length=15,
+                min_scene_length=15,
             ).model_dump(),
         )
 
         def run(collector: AppMetricsCollector) -> None:
             phase = self._make_phase(tmp_path, collector)
-            with patch("pyqenc.phases.chunking.fast_scoring") as scoring_mock:
+            with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
                 phase.run()
                 scoring_mock.assert_not_called()
 
@@ -762,15 +757,10 @@ class TestChunkingPhaseTiming:
 
         Validates: Requirements 6.4, 6.5
         """
-        from pyqenc.phases.chunking import ScoringResult
-
         collector = NoOpAppMetricsCollector()
         phase     = self._make_phase(tmp_path, collector)
 
-        with patch("pyqenc.phases.chunking.fast_scoring",
-                   return_value=ScoringResult(
-                       traces=[[2.0] * 640],
-                   )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=[2.0] * 640):
             result = phase.run()
 
         assert result is not None

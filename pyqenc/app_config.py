@@ -16,7 +16,7 @@ import os
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 import yaml
 from pydantic import (
@@ -200,23 +200,14 @@ class ExtractionConfig(BaseModel):
     exclude: str | None = None
 
 
-ChunkingMode = Literal["fast", "slow"]
-"""The chunking scoring regime: ``fast`` (one decode; the per-frame
-content-score trace feeds the splitter) or ``slow`` (a probe encode plus
-per-frame PSNR/SSIM/bitrate traces, with the content cuts as the base
-layer). The single authority — config and the ``chunking.yaml`` sidecar
-reuse it verbatim."""
-
-
 class ChunkingConfig(BaseModel):
-    """Chunking phase configuration: the scoring regime + the length ruler.
+    """Chunking phase configuration: the length ruler.
 
     Everything else the splitter needs is derived from the source itself
     (local noise scales, outlier significance); the minimum scene length is
     encoding mechanics, the only user-facing tuning surface.
 
     Attributes:
-        mode:             The scoring regime (see :data:`ChunkingMode`).
         min_scene_length: Hard minimum segment length in FRAMES — the only
                           length ruler. The splitter stops at statistical
                           uniformity. Never below the splitter's lookback
@@ -225,7 +216,6 @@ class ChunkingConfig(BaseModel):
                           scored against its neighbor's.
     """
 
-    mode:             ChunkingMode = "fast"
     min_scene_length: int = Field(ge=HAMPEL_LOOKBACK)
 
 
@@ -497,8 +487,8 @@ class AppConfig(BaseModel):
 
     Attributes:
         extraction:   Stream filter settings for the extraction phase.
-        chunking:     The chunking scoring regime and the minimum scene
-                      length (frames).
+        chunking:     The minimum scene length (frames) — the chunking
+                      phase's only tuning key.
         encoding:     Quality targets, strategies, and encoding tuning.
         optimization: Strategy-selection tuning (tolerance, test basis).
         audio:        Audio processing settings (filter palette, chains, select).

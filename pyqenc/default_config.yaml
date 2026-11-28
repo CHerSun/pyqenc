@@ -13,9 +13,6 @@ extraction:
   exclude: null   # regex — drop matching streams; overrides include
 
 chunking:
-  mode: fast            # scoring regime: fast = one decode, the content-score trace feeds the
-                        # statistical splitter; slow = adds a probe encode (h265 ultrafast,
-                        # fixed quality, full res) with per-frame PSNR/SSIM/bitrate traces
   min_scene_length: 15  # hard minimum segment length, FRAMES — the only length ruler (the
                         # splitter stops at statistical uniformity); at least 12, the
                         # splitter's lookback, so a chunk is never scored against its neighbor

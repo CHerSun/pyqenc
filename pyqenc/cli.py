@@ -247,17 +247,6 @@ def _add_crop_arguments(parser: argparse.ArgumentParser) -> None:
 def _add_chunking_arguments(parser: argparse.ArgumentParser) -> None:
     """Add chunking arguments (used by subcommands that depend on ChunkingPhase)."""
     parser.add_argument(
-        "--chunking-mode",
-        type=str,
-        choices=("fast", "slow"),
-        default=None,
-        dest="chunking_mode",
-        help="Chunking scoring regime (default: from config). "
-             "fast = one decode, the content-score trace feeds the statistical "
-             "splitter; slow = adds a probe encode with per-frame PSNR/SSIM/bitrate "
-             "traces.",
-    )
-    parser.add_argument(
         "--min-scene-length",
         type=int,
         default=None,
@@ -464,8 +453,6 @@ def _build_config(args: argparse.Namespace) -> AppConfig:
         config.extraction.exclude = args.exclude
 
     # --- chunking ---
-    if getattr(args, "chunking_mode", None) is not None:
-        config.chunking.mode = args.chunking_mode
     if getattr(args, "min_scene_length", None) is not None:
         config.chunking.min_scene_length = args.min_scene_length
 

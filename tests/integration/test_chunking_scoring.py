@@ -1,9 +1,8 @@
-"""Integration tests for the chunking scoring providers (real decodes).
+"""Integration tests for the chunking content scoring (a real decode).
 
-The providers wrap real external work — a PySceneDetect decode (which
-spawns ffmpeg) and a probe encode + measurement pass — so these smoke
-tests run against a real, uncut video named by ``PYQENC_REAL_SAMPLE``
-and stay skipped otherwise. They need cleanly produced real content:
+The scoring wraps real external work — a PySceneDetect decode — so this
+smoke test runs against a real, uncut video named by ``PYQENC_REAL_SAMPLE``
+and stays skipped otherwise. It needs cleanly produced real content:
 every decoder the pipeline uses must agree on its frame count.
 """
 
@@ -15,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from pyqenc.constants import TIMESTAMPS_FILENAME
-from pyqenc.phases.chunking import fast_scoring, slow_scoring
+from pyqenc.phases.chunking import content_scoring
 from pyqenc.stream_model import (
     CropParams,
     ExtendedVideoStream,
@@ -58,7 +57,7 @@ def _pipeline_frame_count(sample: Path, work: Path) -> int:
 
 
 def _real_stream(sample: Path, fps: float, duration: float) -> ExtendedVideoStream:
-    """The sample as an extended stream (the providers read its path and track id)."""
+    """The sample as an extended stream (the scorer reads its path and track id)."""
     return ExtendedVideoStream(
         stream = VideoStream(
             file = ProbedFile(fingerprint=_STUB_FP, path=sample),
@@ -76,7 +75,7 @@ def _real_stream(sample: Path, fps: float, duration: float) -> ExtendedVideoStre
 @pytest.mark.skipif(not real_sample_exists(), reason=_SKIP)
 @pytest.mark.slow
 @pytest.mark.integration
-class TestFastScoring:
+class TestContentScoring:
     def test_content_trace_over_the_real_sample(self, tmp_path):
         """Given the pipeline's frame count (the extraction PTS index's frame
         lines), one decode produces a content-score trace with exactly one
@@ -86,37 +85,8 @@ class TestFastScoring:
         sample = get_real_sample_path()
         fps, duration = _probe(sample)
         frame_count = _pipeline_frame_count(sample, tmp_path / "index")
-        result = fast_scoring(_real_stream(sample, fps, duration), frame_count)
-        assert len(result.traces) == 1
-        trace = result.traces[0]
+        trace = content_scoring(_real_stream(sample, fps, duration), frame_count)
         assert len(trace) == frame_count
         assert trace[0] == 0.0
         assert all(isfinite(value) and value >= 0.0 for value in trace)
         assert any(value > 0.0 for value in trace)
-
-
-@pytest.mark.skipif(not real_sample_exists(), reason=_SKIP)
-@pytest.mark.slow
-@pytest.mark.integration
-class TestSlowScoring:
-    def test_probe_traces_over_the_real_sample(self, tmp_path):
-        """The probe encode + measurement pass produce four finite traces —
-        the content score first, then psnr, ssim, and log-bits — with one
-        entry per pipeline frame and the same length: on a cleanly produced
-        video every decoder the pipeline uses agrees with the frame count
-        of the extraction PTS index."""
-        sample = get_real_sample_path()
-        fps, duration = _probe(sample)
-        frame_count = _pipeline_frame_count(sample, tmp_path / "index")
-        result = slow_scoring(
-            _real_stream(sample, fps, duration), tmp_path, duration, fps, frame_count,
-        )
-        assert len(result.traces) == 4
-        for trace in result.traces:
-            assert len(trace) == frame_count
-            assert all(isfinite(value) for value in trace)
-        content, log_bits = result.traces[0], result.traces[3]
-        assert content[0] == 0.0
-        assert any(value > 0.0 for value in log_bits)
-        # The probe file lands in the chunking workspace, not the work root.
-        assert (tmp_path / "chunking" / "probe.mkv").exists()

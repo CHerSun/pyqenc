@@ -4,14 +4,14 @@ Covers the window model (spec ``2026-09-25 file-stream-model``, Req 4/9.4):
 - chunk-id formatting/parsing round-trips (owned by ``VideoStreamChunk``)
 - ``build_chunks``: boundaries + stream duration → windows with
   boundary-derived frame counts that telescope to the source total
-- ``ChunkingPhase`` sidecar lifecycle: mode-scoring → split → persist,
+- ``ChunkingPhase`` sidecar lifecycle: content scoring → split → persist,
   reuse from ``chunking.yaml`` without re-scoring, absent → pending,
-  params change → re-detect, zero boundaries → whole-video single chunk
+  parameter change → re-detect, zero boundaries → whole-video single chunk
 
-The scoring providers are patched at their module seam (they decode real
-video); the splitter itself runs live in every lifecycle test. The
-content scorer's frame axis is tested with scenedetect's own classes
-replaced by fakes — the external decode boundary.
+The content scoring is patched at its module seam (it decodes real video);
+the splitter itself runs live in every lifecycle test. The scorer's frame
+axis is tested with scenedetect's own classes replaced by fakes — the
+external decode boundary.
 """
 
 from collections.abc import Generator
@@ -30,9 +30,8 @@ from pyqenc.phase import Artifact, PhaseRegistry, RecoveryError
 from pyqenc.phases.chunking import (
     ChunkingPhase,
     ChunkingSidecar,
-    ScoringResult,
     build_chunks,
-    fast_scoring,
+    content_scoring,
 )
 from pyqenc.phases.extraction import ExtractionPhase, ExtractionPhaseResult
 from pyqenc.phases.job import JobPhase, JobPhaseResult
@@ -89,12 +88,6 @@ def _step_trace() -> list[float]:
     trace = [2.0] * 640
     trace[320] = 70.0
     return trace
-
-
-def _extra_step_trace() -> list[float]:
-    """A codec-feature trace with one step at frame 480 — fires with no
-    content spike (the slow-mode shape)."""
-    return [5.0] * 480 + [40.0] * 160
 
 
 def _write_pts_index(work_dir: Path, frame_count: int = _FRAME_COUNT) -> None:
@@ -300,7 +293,7 @@ class TestContentScoringFrameAxis:
         exactly that many entries — frame 0 (no predecessor) scores 0 and
         every pipeline frame after it carries the decoder's score."""
         with _fake_decoder(scored=5):
-            trace = fast_scoring(_stream(), frame_count=6).traces[0]
+            trace = content_scoring(_stream(), frame_count=6)
         assert trace == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
 
     def test_decoder_short_of_the_pipeline_frames_fails(self):
@@ -309,7 +302,7 @@ class TestContentScoringFrameAxis:
         frames cannot be matched up. The scorer must refuse, naming the
         first frame it has no score for, rather than pad the trace."""
         with _fake_decoder(scored=4), pytest.raises(RecoveryError, match=r"no frame 5 of the 6 frames"):
-            fast_scoring(_stream(), frame_count=6)
+            content_scoring(_stream(), frame_count=6)
 
     def test_decoder_scoring_past_the_pipeline_frames_fails(self):
         """Bug prevented: a duration-derived frame count taken as the number
@@ -317,7 +310,7 @@ class TestContentScoringFrameAxis:
         index holds must be refused: its extra frames are not the
         pipeline's."""
         with _fake_decoder(scored=7), pytest.raises(RecoveryError, match=r"frame 6 and beyond"):
-            fast_scoring(_stream(), frame_count=6)
+            content_scoring(_stream(), frame_count=6)
 
 
 # ---------------------------------------------------------------------------
@@ -326,17 +319,15 @@ class TestContentScoringFrameAxis:
 
 class TestChunkingPhaseLifecycle:
     def test_execute_scores_splits_and_persists_scenes(self, tmp_path):
-        """A fresh run scores (fast provider), splits at the trace's cut
-        spike, writes chunking.yaml (PTS-anchored boundaries with frames),
-        and emits the derived windows."""
+        """A fresh run scores the content trace, splits at its cut spike,
+        writes chunking.yaml (PTS-anchored boundaries with frames), and
+        emits the derived windows."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             result = phase.run(dry_run=False)
 
         assert result.outcome == PhaseOutcome.COMPLETED
@@ -346,38 +337,12 @@ class TestChunkingPhaseLifecycle:
 
         sidecar = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
         assert sidecar is not None
-        assert sidecar.mode == _APP_CONFIG.chunking.mode
         assert sidecar.min_scene_length == _APP_CONFIG.chunking.min_scene_length
         assert [record.frame for record in sidecar.scenes] == [0, 320]
         # PTS-anchored: the boundary timestamp is the frame's index PTS.
         assert sidecar.scenes[1].timestamp_seconds == pytest.approx(
             round(320 * _FRAME_PERIOD_MS) / 1000,
         )
-
-    def test_execute_uses_slow_provider_extra_traces(self, tmp_path):
-        """Slow mode: the codec feature traces add boundaries the content
-        trace alone would not find."""
-        work_dir = tmp_path / "work"
-        work_dir.mkdir(parents=True)
-        _write_pts_index(work_dir)
-
-        collector = NoOpAppMetricsCollector()
-        config = _APP_CONFIG.model_copy(deep=True)
-        config.chunking.mode = "slow"
-        registry = _make_registry(work_dir, _stream(), config=config)
-        phase = ChunkingPhase(config, registry, collector=collector)
-
-        with patch("pyqenc.phases.chunking.slow_scoring", return_value=ScoringResult(
-            traces=[_step_trace(), _extra_step_trace()],
-        )):
-            result = phase.run(dry_run=False)
-
-        assert result.outcome == PhaseOutcome.COMPLETED
-        assert [a.payload.start_timestamp for a in result.chunks] == [
-            0.0,
-            pytest.approx(round(320 * _FRAME_PERIOD_MS) / 1000),
-            pytest.approx(round(480 * _FRAME_PERIOD_MS) / 1000),
-        ]
 
     def test_reuse_loads_scenes_without_rescoring(self, tmp_path):
         """Bug prevented: re-running scoring on every run — cached boundaries
@@ -387,13 +352,11 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             phase.run(dry_run=False)
 
         phase2 = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.fast_scoring") as scoring_mock:
+        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
             result = phase2.run(dry_run=False)
 
         scoring_mock.assert_not_called()
@@ -406,9 +369,7 @@ class TestChunkingPhaseLifecycle:
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             result = phase.run(dry_run=True)
         assert result.outcome == PhaseOutcome.PENDING
         assert not (work_dir / "chunking.yaml").exists()
@@ -421,9 +382,7 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[[5.0] * 640],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=[5.0] * 640):
             result = phase.run(dry_run=False)
 
         assert result.outcome == PhaseOutcome.COMPLETED
@@ -446,14 +405,12 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[trace],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=trace):
             result = phase.run(dry_run=False)
 
         assert result.outcome == PhaseOutcome.FAILED
         assert "PTS index (640 frames)" in result.message
-        assert f"trace lengths are [{len(trace)}]" in result.message
+        assert f"its length is {len(trace)}" in result.message
         assert not (work_dir / "chunking.yaml").exists()
 
     def test_missing_pts_index_fails_loudly(self, tmp_path):
@@ -463,7 +420,7 @@ class TestChunkingPhaseLifecycle:
         work_dir.mkdir(parents=True)
         phase = _make_phase(work_dir, _stream())  # no timestamps.txt written
 
-        with patch("pyqenc.phases.chunking.fast_scoring") as scoring_mock:
+        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
             result = phase.run(dry_run=False)
 
         scoring_mock.assert_not_called()
@@ -484,9 +441,7 @@ class TestChunkingPhaseLifecycle:
         (legacy / "old.mkv").write_bytes(b"x")
 
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             phase.run(dry_run=False)
         assert (work_dir / "chunking.yaml").exists()
 
@@ -508,9 +463,7 @@ class TestChunkingPhaseLifecycle:
         collector = NoOpAppMetricsCollector()
         config = _APP_CONFIG.model_copy(deep=True)
         phase2 = ChunkingPhase(config, registry, collector=collector)
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )) as scoring_mock:
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()) as scoring_mock:
             phase2.run(dry_run=False)
 
         assert scoring_mock.called, "the identity wipe must invalidate the cached scenes"
@@ -524,9 +477,7 @@ class TestChunkingPhaseLifecycle:
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             phase.run(dry_run=False)
         assert (work_dir / "chunking.yaml").exists()
 
@@ -534,37 +485,38 @@ class TestChunkingPhaseLifecycle:
         config.chunking.min_scene_length = 30
         registry = _make_registry(work_dir, _stream(), config=config)
         phase2 = ChunkingPhase(config, registry, collector=NoOpAppMetricsCollector())
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )) as scoring_mock:
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()) as scoring_mock:
             phase2.run(dry_run=False)
 
-        assert scoring_mock.called, "a detection-params change must re-detect"
+        assert scoring_mock.called, "a detection-parameter change must re-detect"
 
         sidecar = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
         assert sidecar is not None
         assert sidecar.min_scene_length == 30
 
-    def test_mode_change_redictetects_automatically(self, tmp_path):
-        """C-1: a mode change (fast → slow) re-detects under the new regime."""
+    def test_sidecar_with_the_retired_mode_key_is_reused(self, tmp_path):
+        """Bug prevented: every run started before chunking's ``mode`` key
+        was retired re-detecting — a decode of the whole source for a
+        boundary set that is still current — because the persisted key
+        failed validation. A ``mode`` on disk is ignored: the boundaries
+        load and the phase returns REUSED."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.fast_scoring", return_value=ScoringResult(
-            traces=[_step_trace()],
-        )):
+        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
             phase.run(dry_run=False)
 
-        config = _APP_CONFIG.model_copy(deep=True)
-        config.chunking.mode = "slow"
-        registry = _make_registry(work_dir, _stream(), config=config)
-        phase2 = ChunkingPhase(config, registry, collector=NoOpAppMetricsCollector())
-        with patch("pyqenc.phases.chunking.slow_scoring", return_value=ScoringResult(
-            traces=[_step_trace(), _extra_step_trace()],
-        )) as slow_mock:
+        # The key every sidecar written before the retirement carries.
+        sidecar_path = work_dir / "chunking.yaml"
+        data = yaml.safe_load(sidecar_path.read_text(encoding="utf-8"))
+        data["mode"] = "fast"
+        write_yaml_atomic(sidecar_path, data)
+
+        phase2 = _make_phase(work_dir, _stream())
+        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
             result = phase2.run(dry_run=False)
 
-        assert slow_mock.called, "a mode change must re-detect via the new provider"
-        assert result.outcome == PhaseOutcome.COMPLETED
-        assert len(result.chunks) == 3
+        scoring_mock.assert_not_called()
+        assert result.outcome == PhaseOutcome.REUSED
+        assert [a.payload.frame_count for a in result.chunks] == [320, 320]

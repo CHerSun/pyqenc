@@ -5,14 +5,13 @@
 """
 
 import os
-from typing import cast
 
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from pyqenc.app_config import ChunkingMode, _deep_merge, load_app_config
+from pyqenc.app_config import _deep_merge, load_app_config
 from pyqenc.audio.filters import PeakNormInstance
 from pyqenc.constants import HAMPEL_LOOKBACK
 
@@ -737,7 +736,6 @@ class TestAppConfigRoundTrip:
         ),
         extraction_include=st.one_of(st.none(), st.text(min_size=1, max_size=30)),
         extraction_exclude=st.one_of(st.none(), st.text(min_size=1, max_size=30)),
-        chunking_mode=st.sampled_from(["fast", "slow"]),
         chunking_min_scene_length=st.integers(min_value=HAMPEL_LOOKBACK, max_value=600),
     )
     @settings(max_examples=50)
@@ -752,7 +750,6 @@ class TestAppConfigRoundTrip:
         basis_skip: float,
         extraction_include: str | None,
         extraction_exclude: str | None,
-        chunking_mode: str,
         chunking_min_scene_length: int,
     ) -> None:
         """Mutated scalar fields round-trip through model_dump/model_validate unchanged.
@@ -787,8 +784,6 @@ class TestAppConfigRoundTrip:
         config.optimization.basis.skip_end        = basis_skip
         config.extraction.include         = extraction_include
         config.extraction.exclude         = extraction_exclude
-        # sampled_from's static type is str; the drawn domain is the Literal's.
-        config.chunking.mode             = cast(ChunkingMode, chunking_mode)
         config.chunking.min_scene_length = chunking_min_scene_length
 
         # Perform the round-trip.
@@ -855,11 +850,6 @@ class TestAppConfigRoundTrip:
             f"extraction.exclude changed during round-trip.\n"
             f"  expected : {extraction_exclude!r}\n"
             f"  got      : {round_tripped.extraction.exclude!r}"
-        )
-        assert round_tripped.chunking.mode == chunking_mode, (
-            f"chunking.mode changed during round-trip.\n"
-            f"  expected : {chunking_mode!r}\n"
-            f"  got      : {round_tripped.chunking.mode!r}"
         )
         assert round_tripped.chunking.min_scene_length == chunking_min_scene_length, (
             f"chunking.min_scene_length changed during round-trip.\n"
@@ -956,7 +946,6 @@ class TestAppConfigRoundTrip:
         assert round_tripped.optimization.basis         == config.optimization.basis
         assert round_tripped.extraction.include         == config.extraction.include
         assert round_tripped.extraction.exclude         == config.extraction.exclude
-        assert round_tripped.chunking.mode             == config.chunking.mode
         assert round_tripped.chunking.min_scene_length == config.chunking.min_scene_length
         assert set(round_tripped.audio.filters.keys())  == set(config.audio.filters.keys())
         assert [c.name for c in round_tripped.audio.chains] == [c.name for c in config.audio.chains]
