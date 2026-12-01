@@ -50,17 +50,18 @@ below this count collapse toward min; the override trades sampling down on
 short chunks rather than let the floor fail."""
 
 HAMPEL_LOOKBACK = 12
-"""Frames before each frame that form its causal Hampel neighborhood in the
-chunking splitter — and the lower bound of the config's
-``chunking.min_scene_length``. The two are tied: a candidate at least
-``min_scene_length`` frames from its chunk's start looks back no further
-than that start only while the lookback does not exceed the minimum. That
-is what lets the splitter compute the significance once for the whole
-trace and still get, for every legal candidate, the value a per-chunk
-calculation would give. The splitter's other window, the centered
-average, is narrower and never binds. About half a second of history at
-cinema frame rates: enough for a stable local scale, short enough to stay
-local."""
+"""Frames on each side of a frame that form its two Hampel neighborhoods in
+the chunking splitter — the frames strictly before it, and the frames
+strictly after it. The config's ``chunking.min_scene_length`` must exceed
+it. The two are tied: the splitter computes the significance once for the
+whole trace, where a neighborhood never shrinks at a chunk edge, and still
+gets, for every legal candidate, the value a per-chunk calculation would
+give only while the minimum exceeds the lookback — a candidate exactly
+``min_scene_length`` frames before its chunk's end is scored against the
+frames after it, and those must all lie inside the chunk. The splitter's
+other window, the centered average, is narrower and never binds. About
+half a second on each side at cinema frame rates: enough for a stable
+local scale, short enough to stay local."""
 
 # Symbols for log messages
 SUCCESS_SYMBOL_MINOR = "✔"

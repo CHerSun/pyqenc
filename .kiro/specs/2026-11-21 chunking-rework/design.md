@@ -10,8 +10,9 @@ Research basis: `research.md` (same folder). Algorithm reference, as
 implemented: `algorithm.md` (same folder). The parked work on the
 encoder's own measurements: `slow-chunking.md` (same folder).
 
-REVISED 2026-11-23 to the implemented design, and 2026-11-28 to a single
-scoring (the slow mode removed). The 2026-11-21 draft specified a
+REVISED 2026-11-23 to the implemented design, 2026-11-28 to a single
+scoring (the slow mode removed), and 2026-12-01 to the splitter merged
+into `ChunkingPhase`. The 2026-11-21 draft specified a
 different splitter and duration-based length keys; what the draft said
 and why each piece was replaced is recorded under
 [Design history](#design-history).
@@ -28,33 +29,37 @@ and why each piece was replaced is recorded under
   let a stronger-raw candidate take the place of the frame that split a
   chunk before. Measured on the reference source it does not happen:
   tightening either setting only removes boundaries, loosening adds
-  none, and nothing relocates (significance bar 2 → 8: 115 → 113;
-  minimum length 12 → 24 frames: 115 → 110).
+  none, and nothing relocates (significance bar 2 → 8: the same 115
+  frames; minimum length 12 → 24 frames: 115 → 110, the default set
+  losing five).
 
 ## Non-goals
 
-- No change to `build_chunks`, recovery, or downstream phases (the boundary
-  list remains the only contract; scenario injection proved the existing
-  sidecar shape carries new boundaries unchanged).
+- No change to the chunk windows, recovery, or downstream phases (the
+  boundary list remains the only contract; scenario injection proved the
+  existing sidecar shape carries new boundaries unchanged).
 - No per-frame trace persistence in sidecars: the content-score trace lives
   in memory until the split is done; sidecars store the minimum length +
   results.
 
 ## Architecture — separation of concerns
 
-Two seams inside ChunkingPhase:
+Two seams inside ChunkingPhase (both its own members since 2026-12-01):
 
-1. **Content scoring** (`content_scoring`): one decode pass producing the
-   per-frame content-score trace. PySceneDetect is used purely as a
-   scorer (its stats manager); its cut-decision logic is not consumed
-   anywhere and no detector threshold exists in the pipeline.
+1. **Content scoring** (`ChunkingPhase._content_scoring`): one decode pass
+   producing the per-frame content-score trace. PySceneDetect is used
+   purely as a scorer (its stats manager); its cut-decision logic is not
+   consumed anywhere and no detector threshold exists in the pipeline.
 2. **Splitter** (pure function —
-   `pyqenc.chunking_split.split_boundaries(content, pts, min_scene_length)`):
-   the causal-Hampel descent.
-   - **Significance**: per-frame causal Hampel z — each frame against
-     the 12 frames strictly before it (local median and 1.4826·MAD
-     scale). Direction-biased like the content scorer itself, so a ramp
-     with history self-cancels.
+   `ChunkingPhase.split_boundaries(content, pts, min_scene_length)`, a
+   public static method): the Hampel descent.
+   - **Significance**: two Hampel z's per frame — one against the 12
+     frames strictly before it, one against the 12 frames strictly after
+     it (local median and 1.4826·MAD scale each) — and the frame's
+     significance is the larger of the two. Each window sees only one
+     kind of neighbor: a cut out of calm is an outlier of the backward
+     window, a cut into calm of the forward one, which matters when
+     active movement precedes the cut.
    - **Content guards** (raw score units — guards, not rulers): a floor
      (content score ≥ 15) and a jump from the centered 7-frame average
      (≥ 10). The jump is the anti-panning guard: a ramp onset from a
@@ -63,7 +68,9 @@ Two seams inside ChunkingPhase:
    - **Descent**: top-down. Each chunk is offered its frames in
      descending content score; the first candidate at least
      `min_scene_length` frames from both chunk edges whose significance
-     clears the bar (k = 3) splits it; both children repeat. A chunk
+     is over the bar (4.2) splits it; both children repeat. The boundary
+     frame opens the right child (the right edge of the legal zone is
+     inclusive), so both children hold at least the minimum. A chunk
      with no qualifying candidate is statistically uniform and stays
      whole at any length — there is no target-length pass and no forced
      split.
@@ -77,13 +84,12 @@ Two seams inside ChunkingPhase:
      OpenCV backend estimates it from the container duration (the longest
      stream's, which can outlast the video: 9528 against 9526 on the
      reference source). A decoder that falls short of the index's frames
-     or scores past them fails the phase, and so does a content trace of
-     another length; nothing is trimmed or padded. The index's
-     end-of-stream entry is told from a frame line in one place
-     (`utils/timestamps.py`).
-   - The significance bar and the guards are algorithm constants
-     (`pyqenc/chunking_split.py`), not config. The lookback lives in
-     `constants.py` because it is also the config minimum's bound.
+     or scores past them fails the phase; nothing is trimmed or padded.
+     The index's end-of-stream entry is told from a frame line in one
+     place (`utils/timestamps.py`).
+   - The significance bar and the guards are algorithm constants (private
+     class constants of `ChunkingPhase`), not config. The lookback lives
+     in `constants.py` because it is also the config minimum's bound.
 3. **Phase wiring**: ChunkingPhase runs scoring → splitter, prepends
    the stream-start boundary, and persists the minimum length + scenes
    to `chunking.yaml`. No interior boundaries → the whole video is one
@@ -92,7 +98,7 @@ Two seams inside ChunkingPhase:
 A simpler neighbor-gap guard (`score − max(prev, next) > 10`) produced
 an identical boundary set on the reference source. Not adopted: a
 2-neighbor gate can swallow fast (~3-frame) blends that the 7-frame
-average still sees. It is documented at `centered_jump` in the module.
+average still sees. It is documented at `ChunkingPhase._centered_jump`.
 
 ## Config
 
@@ -101,17 +107,20 @@ average still sees. It is documented at `centered_jump` in the module.
 | key | status | default | meaning |
 |---|---|---|---|
 | `mode` | REMOVED 2026-11-28 | — | the slow mode retired; one scoring needs no mode key |
-| `min_scene_length` | kept — the pre-rework key and unit (frames); default 24 → 15; lower bound: the splitter's lookback (`HAMPEL_LOOKBACK`, 12) | `15` | hard minimum segment length in FRAMES — the only length ruler |
+| `min_scene_length` | kept — the pre-rework key and unit (frames); default 24 → 15; lower bound: above the splitter's lookback (`min_scene_length > HAMPEL_LOOKBACK`, 12) | `15` | hard minimum segment length in FRAMES — the only length ruler |
 | `scene_threshold` | REMOVED | — | replaced by the statistical significance bar (an algorithm constant) |
 
 The draft's duration-based keys (`min_scene_duration`, 1.0 s, and
 `target_scene_duration`, 15.0 s) were never shipped. Frames were kept
 because the splitter's legality check is a frame count and the value is
 consumed downstream by per-chunk measurement. The target was dropped
-because the descent has no target-length pass. The
-minimum's lower bound is the splitter's lookback, read from the same
-constant (`HAMPEL_LOOKBACK`): a shorter minimum would let a chunk's
-significance reach into the previous chunk.
+because the descent has no target-length pass. The minimum must exceed
+the splitter's lookback, read from the same constant (`HAMPEL_LOOKBACK`):
+the significance is computed once for the whole trace, and a minimum of
+the lookback or less would let a chunk's last legal candidate be scored
+against the next chunk's first frame. The bound is enforced on assignment
+too (`validate_assignment`) — the CLI applies its override by assigning
+the field.
 
 The default 15 is the value the splitter was validated with (boundary
 detection against the full visual inspection). Whether 15-frame chunks
@@ -133,14 +142,20 @@ they are not invalidation keys.
 
 ## Where the change belongs
 
-- `pyqenc/chunking_split.py` (new): the splitter as a pure function.
-- `pyqenc/phases/chunking.py`: content scoring + splitter wiring + the
-  sidecar keys; `detect_scenes()` retired.
+- `pyqenc/phases/chunking.py`: content scoring, the splitter
+  (`ChunkingPhase.split_boundaries`), the window derivation, the phase
+  wiring and the sidecar keys, all members of `ChunkingPhase`;
+  `detect_scenes()` retired. (Until 2026-12-01 the scoring and the
+  splitter were module-level functions, the latter in its own module
+  `chunking_split.py`.)
 - `pyqenc/app_config.py` + `default_config.yaml`: the config keys above.
 - `pyqenc/cli.py`: flag changes.
 - Tests: property suite for the splitter (minimum-length gaps in frames,
   Σ counts telescope, PTS anchoring, termination, ramp and ramp-onset
-  rejection) + a scoring smoke test.
+  rejection), calling `ChunkingPhase.split_boundaries` directly; the
+  phase lifecycle through `ChunkingPhase.run()` with only the decode
+  boundary replaced (`tests/fixtures/scenedetect_fakes.py`); a real-sample
+  smoke test of the whole phase.
 - Docs: `docs/glossary.md`, `docs/architecture.md`, `docs/cli-reference.md`.
 
 ## Companion fixes (land independently, regardless)
@@ -262,3 +277,42 @@ they are not invalidation keys.
   work. The mode, its scoring, the probe workspace and the codec
   features of the splitter left the code, and with them the `mode` key
   of the config, the CLI and the sidecar. Standing: `slow-chunking.md`.
+- **2026-11-30 — forward Hampel window; bar 4.2.** Reviewing a 128-min
+  source, the user found a cut the backward-only rule missed (at
+  53.637 s: content 67, jump 50, backward z 1.5): active movement
+  precedes it, so it is no outlier of its backward window, while the
+  frames after it belong to the new scene (forward z 145). Each frame
+  now gets a second z against the 12 frames after it; the significance
+  is the larger of the two, and the bar is 4.2 (strict). Simulated
+  outside the repo first and judged by the user by eye on that source
+  (2,065 → 2,081 boundaries), then put into the code reproducing the
+  simulation frame for frame. Reference source unchanged (the same 115);
+  92 min 846 → 851, 107 min 1,668 → 1,681, 91 min 321 → 335.
+- **2026-12-01 — splitter merged into ChunkingPhase.** The splitter
+  module (`chunking_split.py`) and the module-level scoring and window
+  builder had one consumer, `ChunkingPhase` (TODO §122); they became its
+  members — `split_boundaries` a public static method, the scoring, the
+  generic Hampel z, the centered jump, the split-offset search and the
+  window builder private, the algorithm constants private class
+  constants. Behavior unchanged: the boundary lists of all five measured
+  sources are reproduced frame for frame. The phase's own length check
+  between the content trace and the PTS index became unreachable (the
+  scoring returns exactly one entry per indexed frame or raises) and was
+  removed. The tests no longer patch or call a private member: they run
+  `ChunkingPhase.run()` with only the decode boundary replaced by fakes
+  for scenedetect's classes, and the property suite calls the public
+  static method.
+- **2026-12-01 — review fixes.** The legal zone's right edge is
+  inclusive: the boundary frame opens the right child, so a chunk of
+  exactly `2 · min_scene_length` frames splits into two of the minimum
+  (before, the right child demanded one frame more than the left). With
+  the inclusive edge the minimum must exceed the lookback rather than
+  equal it — at equality the forward window of a chunk's last legal
+  candidate reaches the next chunk's first frame — so the config bound
+  moved from `≥ 12` to `> 12`, and it now holds on assignment as well
+  (`validate_assignment`): the CLI override used to bypass it, and a
+  non-positive minimum never released the splitter's right child. The
+  stream-start boundary carries frame 0's PTS instead of a hard-coded
+  zero. An expected `RecoveryError` from the detection no longer logs a
+  traceback. The decoder's capture is released explicitly after the
+  decode (scenedetect's streams are no context managers).

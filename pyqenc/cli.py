@@ -252,7 +252,7 @@ def _add_chunking_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         dest="min_scene_length",
         metavar="FRAMES",
-        help="Hard minimum scene length in frames, at least "
+        help="Hard minimum scene length in frames, more than "
              f"{HAMPEL_LOOKBACK} (default: from config). "
              "The only length ruler. The splitter stops at statistical "
              "uniformity.",

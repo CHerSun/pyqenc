@@ -13,7 +13,7 @@ record of the research phase is `research.md`; the product's design is
 ## Standing
 
 Chunking in the product scores one thing — the per-frame content score —
-and selects boundaries with the causal-Hampel descent (`algorithm.md`).
+and selects boundaries with the Hampel descent (`algorithm.md`).
 The work on using the encoder's own measurements (a probe encode's PSNR,
 SSIM and packet sizes) to find more boundaries is parked: on the reference
 source it produced only a few breaks beyond what the content score finds,

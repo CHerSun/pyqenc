@@ -532,14 +532,23 @@ Mechanics: per-file pass, no behavior changes; Pylance/Pyright hover on each sym
 
 ---
 
-## 122. Names audit — public/private surface + project vocabulary
+## 122. Names and ownership audit — public/private surface, disowned functions, project vocabulary
 
-Two dimensions:
+Scope: the whole project, every module — not only what one branch touched. Three dimensions:
 
-- **Public/private surface.** Module top-levels are the main concern — they form each module's external contract, and the project wants a MINIMAL contract (coding-standards: "only truly necessary functions should be public"). Many top-levels look internal/implementation-specific but carry no underscore (e.g. `LimiterSummaryRow` — a persisted-form row of one phase's summary table; who outside the module would ever import it?). Per-class members are a lesser concern — same treatment, lower priority.
+- **Public/private surface.** Module top-levels and class members form each module's external contract, and the project wants a MINIMAL contract (coding-standards: "only truly necessary functions should be public"). Many top-levels look internal/implementation-specific but carry no underscore (e.g. `LimiterSummaryRow` — a persisted-form row of one phase's summary table; who outside the module would ever import it?). Rule of thumb: nothing outside the module consumes it → `_`.
+- **Disowned functions** (module-level functions and constants). Code style: "Disowned functions are strongly discouraged. We use OOP approach. Mechanics should be owned by the related class, not written as standalone functions operating on external state." The exceptions are narrow — a helper used across modules, or a seam that keeps logging uniform between phases. For every module-level function and constant: one consuming class → it becomes a method / `staticmethod` / class attribute of that class, private unless something else needs it; used by several modules → it may stay disowned and public.
 - **Vocabulary.** The project has an established vocabulary (attempt/winner, probe facet, fingerprint, sidecar, measure vs evaluate→measure, presence/listing, encoding workspace vs encoded dir, …) — names should USE it. Drifted synonyms and generic names (record, item, result, info where a domain word exists) are the smell.
 
-Process (explicit): produce a TABLE first — current name, proposed name (public→`_private` or rename or unchanged), reasoning — one row per symbol, grouped by module; the user audits and approves; only then the implementation sweep. No drive-by renames.
+How to decide each symbol — record the evidence in the table: its consumers in the package (which classes, which modules), its consumers in the tests, and whether tests reach it directly. A private member is not a test surface (agent-testing.md): where tests call or patch a function that becomes private, they move to the public surface (`Phase.run()`, the API, the CLI) with the external boundary faked. Where a property suite needs to call a pure function directly with generated inputs, that is the one reason to keep a single member public (candidate shape: a public `@staticmethod` on the owning class).
+
+Known instances (2026-11-28, from reviewing the chunking rework against main — the starting point, not the whole audit). The first two are DONE (2026-12-01): the scoring, the splitter and the window builder are members of `ChunkingPhase` (`split_boundaries` a public `staticmethod` — the property suite calls it with generated inputs; the rest private), the constants are private class constants, `chunking_split.py` is gone, and the tests reach the method through `ChunkingPhase.run()` with only the decode boundary faked (`tests/fixtures/scenedetect_fakes.py`).
+
+- `phases/chunking.py`: `SCORER_ONLY_THRESHOLD` and `CONTENT_SCORE_METRIC` (one use each, inside the scoring); `content_scoring` and `build_chunks` — module-level functions whose only consumer is `ChunkingPhase`. DONE.
+- `chunking_split.py`: a whole module with one consumer, `ChunkingPhase`. It was a separate file for a splitter shared by two scoring modes; one of them is gone. DONE.
+- Correct as public, for calibration: `HAMPEL_LOOKBACK` (config bound, CLI, splitter); `parse_frame_timestamps` and `count_frames` in `utils/timestamps.py` (the chunking and the probe phase).
+
+Process (explicit): produce a TABLE first — current name, proposed name (public→`_private`, move to the owner class, or unchanged), reasoning — one row per symbol, grouped by module; the user audits and approves; only then the implementation sweep. No drive-by renames.
 
 ---
 
@@ -1061,16 +1070,22 @@ Needs thinking before widening: one canonical internal unit (frames, derived fro
 
 ## 170. Statistical splitter — cleanliness review. EXPERIMENTAL; a few sanity touches, no complex optimization
 
-Status: the tree-like splitting on scenedetect content values (`pyqenc/chunking_split.py`) is EXPERIMENTAL — review it as a whole before it is trusted. The points below are the known ones; there are probably more. Scope (ruled 2026-11-23): a cleanliness review, not a performance project — a few sanity touches; no complex optimization for the sake of a few seconds.
+Status: the tree-like splitting on scenedetect content values (`ChunkingPhase.split_boundaries` in `pyqenc/phases/chunking.py`) is EXPERIMENTAL — review it as a whole before it is trusted. The points below are the known ones; there are probably more. Scope (ruled 2026-11-23): a cleanliness review, not a performance project — a few sanity touches; no complex optimization for the sake of a few seconds.
 
 Known points:
 
 - **The descent repeats work at every split.** Each chunk copies its slice of the content trace and of the significance and sorts ALL its frames by content score — although only frames clearing the significance bar can ever win — so each level re-sorts most of its parent's range. Sanity touch: one candidate order for the whole trace (the qualifying frames by content score); each chunk takes the first candidate inside its legal zone. Same decision, no per-chunk sorting or slicing. The lab version (`tree_descent_cher`) additionally recomputes the whole significance per chunk.
-- **The sliding scorers take a sub-list per frame** (the causal Hampel z slices and sorts its window twice; the centered-average jump slices and sums its window). Left as is by the scope above: each frame is visited once, and a maintained ordered window would buy seconds at the price of real complexity.
+- **The sliding scorers take a sub-list per frame** (each Hampel z — backward and forward — slices and sorts its window twice; the centered-average jump slices and sums its window). Left as is by the scope above: each frame is visited once, and a maintained ordered window would buy seconds at the price of real complexity.
 
-Design point to state: per-chunk (local) significance was chosen to avoid side effects — windows crossing chunk edges. But `min_scene_length` guards both chunk ends, so a one-time whole-trace calculation gives the SAME values for every legal candidate — as long as the lookback and the jump half-width do not exceed `min_scene_length` (12 and 3 against the default 15; a smaller configured minimum breaks it). Prod already computes the significance once per trace; state the definition as a whole-trace function and drop the per-chunk notion.
+The significance is defined as a whole-trace function and computed once (`algorithm.md`, Step 1); there is no per-chunk notion in the code. Its exactness for every legal candidate rests on `min_scene_length` exceeding the lookback — with the inclusive right edge of the legal zone (2026-12-01), equality would let a chunk's last legal candidate be scored against the next chunk's first frame — and the config bound, on load and on assignment, is what guarantees it.
+
+Review still owed (user, 2026-12-01): the splitter as a whole, against the points above.
 
 For scale — measured on the 92-min source (under machine load): 8.9 s total, the descent ~4.5 s of it (1,677 chunks; 2.0M frame slots sliced + sorted = 15.4x the trace, while 866 frames = 0.65% could ever win) against an hour of decode.
+
+2026-11-25 extra thoughts: 
+- our moving average looks to be incorrect with still opaque value (diff) for significance. What if we do a new curve of (central_frame - sum(6 neighbors)/6) and apply same hampel to it already? Looks more statistically rational? Hampel on the Laplacian Residual.
+- another alternative to consider - Local Linear Detrending + MAD (fit the line locally, excluding the frame being measured; measure MAD from residual from this fitted line).
 
 ---
 
@@ -1157,7 +1172,7 @@ Where and why (the 107-minute 10-bit HEVC sample — five audio tracks, three su
 
 - scenedetect's OpenCV backend derives a frame's number from OpenCV's `CAP_PROP_POS_MSEC` (the timestamp), rounded to the frame rate. On this source OpenCV reports every timestamp half a frame late: 21, 63, 104, 146 ms for frames whose container pts are 0, 42, 83, 125 ms. At 24 fps that rounds to 1, 2, 2, 4, 5, 5, 7, 8, 8…
 - So two consecutive frames get the same number and the next number is never used. In the stats manager one frame in three has no score, frame 1 among them; of a colliding pair the later frame overwrites the earlier one.
-- `content_scoring` asks for frame 1 and raises RecoveryError ("The content decoder scored no frame 1 of the N frames in the PTS index") — the chunking phase fails on this source.
+- The content scoring (`ChunkingPhase._content_scoring`) asks for frame 1 and raises RecoveryError ("The content decoder scored no frame 1 of the N frames in the PTS index") — the chunking phase fails on this source.
 - Not reproduced on the other samples (h264 1080p24 and two HEVC 23.976): their numbers run 0, 1, 2, 3… What makes OpenCV offset the timestamps on this file is not established — its container start (0) and whole-millisecond pts look like the others'.
 - Bycatch: the research census's content trace for this sample is the collided one (102,517 distinct frame numbers for 153,776 frames); every census figure computed from it is off.
 
@@ -1171,7 +1186,28 @@ Questions to think about:
 
 ---
 
-## Last known = 174
+## 175. A very fine-detailed measurement graph
+
+Current graph is nice overall, but sometimes I need to see the chunks and measured quality inside them - to better understand how to split.
+I've been thinking about it. A table output we have in a script is really awesome. But I also want to see this graphed (as an option-gated thing).
+
+A really long graph, with individual lanes of quality. With chunk positions marked across them.
+
+Probably a horizontal scale of something like min_scene_length to 1 pixel (say, 170k frames ~= 11.3k pixels horizontally).
+Vertical scale should be limited, say, 200 pixels per lane (so, 4*200 ~= 800 + padding, axis, title, etc).
+
+Basically, like an ECG - a long line of readings, scrolled horizontally.
+
+Also, this means putting into prod:
+
+- a table (frame number, timestamp, raw inputs (content val and all measured things), calculated ratios, break points (bool yes/no)) 
+- a video graphing (todo 172). 
+
+also gated behind flags. Probably available from both merge phase and from explicit `measure` intent.
+
+---
+
+## Last known = 175
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.

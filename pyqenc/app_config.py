@@ -210,13 +210,18 @@ class ChunkingConfig(BaseModel):
     Attributes:
         min_scene_length: Hard minimum segment length in FRAMES — the only
                           length ruler. The splitter stops at statistical
-                          uniformity. Never below the splitter's lookback
-                          (:data:`pyqenc.constants.HAMPEL_LOOKBACK`): a
-                          shorter minimum would let a chunk's frames be
-                          scored against its neighbor's.
+                          uniformity. Always above the splitter's lookback
+                          (:data:`pyqenc.constants.HAMPEL_LOOKBACK`): the
+                          splitter scores every frame once for the whole
+                          trace, against the frames before it and after it,
+                          and a minimum of the lookback or less would let a
+                          chunk's last legal candidate be scored against its
+                          neighbor's first frame.
     """
 
-    min_scene_length: int = Field(ge=HAMPEL_LOOKBACK)
+    model_config = ConfigDict(validate_assignment=True)
+
+    min_scene_length: int = Field(gt=HAMPEL_LOOKBACK)
 
 
 class EncodingConfig(BaseModel):

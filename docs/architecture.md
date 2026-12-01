@@ -221,14 +221,15 @@ run-once).
 ### Chunking
 
 Chunks are timestamp windows over the source's extended video stream
-(`VideoStreamChunk`) — no files are produced. Boundaries come from one
-statistical splitter (`pyqenc.chunking_split` — the causal-Hampel
-descent) over the content-score trace of a single decode
-(`content_scoring`), PTS-anchored against the extraction timestamps index.
-`chunking.yaml` persists the minimum scene length (frames) and the
-boundaries; windows derive from them at load time, and each chunk's frame
-count derives from consecutive boundary frames (the counts telescope to the
-source total by construction).
+(`VideoStreamChunk`) — no files are produced. `ChunkingPhase` owns the whole
+method: one decode scores every frame's content; a statistical splitter
+(`ChunkingPhase.split_boundaries` — the Hampel descent: each frame is judged
+against the frames before it and against the frames after it) selects the
+boundaries from the content-score trace, PTS-anchored against the extraction
+timestamps index. `chunking.yaml` persists the minimum scene length (frames)
+and the boundaries; windows derive from them at load time, and each chunk's
+frame count derives from consecutive boundary frames (the counts telescope to
+the source total by construction).
 
 ---
 

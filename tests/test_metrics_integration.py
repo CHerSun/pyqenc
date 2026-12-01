@@ -47,6 +47,7 @@ from pyqenc.phases.merge import MergePhase
 from pyqenc.phases.optimization import OptimizationPhase, OptimizationPhaseResult
 from pyqenc.stream_model import ExtendedVideoStream, ProbedFile, VideoStreamChunk
 from pyqenc.utils.yaml_utils import save_model, write_yaml_atomic
+from tests.fixtures.scenedetect_fakes import FakeSceneManager, fake_decode
 
 _STUB_SOURCE_FP = SizedFingerprint(token="0" * 32, size=64)
 """Stub source identity — phases read the job File's fingerprint."""
@@ -701,7 +702,7 @@ class TestChunkingPhaseTiming:
 
         def run(collector: AppMetricsCollector) -> None:
             phase = self._make_phase(tmp_path, collector)
-            with patch("pyqenc.phases.chunking.content_scoring", return_value=[2.0] * 640):
+            with fake_decode([2.0] * 640):
                 outcome["value"] = phase.run().outcome.value
 
         metrics   = _recorded_metrics(tmp_path, run)
@@ -741,9 +742,9 @@ class TestChunkingPhaseTiming:
 
         def run(collector: AppMetricsCollector) -> None:
             phase = self._make_phase(tmp_path, collector)
-            with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
+            with fake_decode([2.0] * 640):
                 phase.run()
-                scoring_mock.assert_not_called()
+                assert FakeSceneManager.decodes == 0, "cached boundaries must not be decoded again"
 
         metrics = _recorded_metrics(tmp_path, run)
         assert "chunking" not in _top_level_keys(metrics)
@@ -760,7 +761,7 @@ class TestChunkingPhaseTiming:
         collector = NoOpAppMetricsCollector()
         phase     = self._make_phase(tmp_path, collector)
 
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=[2.0] * 640):
+        with fake_decode([2.0] * 640):
             result = phase.run()
 
         assert result is not None

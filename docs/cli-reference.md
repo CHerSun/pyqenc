@@ -123,11 +123,11 @@ pipeline subcommands (`auto`, `video`, `audio`, `extract`).
 
 ### Chunking
 
-Chunks are timestamp windows computed directly from the source — no intermediate copy or lossless re-encode is produced. Boundaries come from a statistical splitter (the causal-Hampel descent) over the per-frame content-score trace; the minimum scene length is the only tuning surface.
+Chunks are timestamp windows computed directly from the source — no intermediate copy or lossless re-encode is produced. Boundaries come from a statistical splitter (the Hampel descent) over the per-frame content-score trace; the minimum scene length is the only tuning surface.
 
 | Option                      | Description                                                                                                                            | Default              |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| `--min-scene-length FRAMES` | Hard minimum scene length in frames, at least 12 — the only length ruler; the splitter stops at statistical uniformity. | from config (`15`)   |
+| `--min-scene-length FRAMES` | Hard minimum scene length in frames, more than 12 — the only length ruler; the splitter stops at statistical uniformity. | from config (`15`)   |
 
 ---
 

@@ -736,7 +736,7 @@ class TestAppConfigRoundTrip:
         ),
         extraction_include=st.one_of(st.none(), st.text(min_size=1, max_size=30)),
         extraction_exclude=st.one_of(st.none(), st.text(min_size=1, max_size=30)),
-        chunking_min_scene_length=st.integers(min_value=HAMPEL_LOOKBACK, max_value=600),
+        chunking_min_scene_length=st.integers(min_value=HAMPEL_LOOKBACK + 1, max_value=600),
     )
     @settings(max_examples=50)
     def test_scalar_fields_survive_round_trip(
@@ -1034,31 +1034,52 @@ class TestOptimizationBasisValidation:
 
 
 class TestChunkingMinSceneLengthBound:
-    """The minimum scene length is bounded below by the splitter's lookback
-    (``HAMPEL_LOOKBACK``) — one constant for both, so they cannot drift apart.
+    """The minimum scene length must exceed the splitter's lookback
+    (``HAMPEL_LOOKBACK``) — one constant for both, so they cannot drift
+    apart. The bound holds on assignment too: the CLI applies its override
+    by assigning the field, which would otherwise skip validation.
     """
 
     def test_happy_path_bundled_default_clears_the_bound(self) -> None:
-        """The bundled default sits at or above the lookback and loads."""
-        assert _BASE_CONFIG.chunking.min_scene_length >= HAMPEL_LOOKBACK
+        """The bundled default sits above the lookback and loads."""
+        assert _BASE_CONFIG.chunking.min_scene_length > HAMPEL_LOOKBACK
 
-    @given(length=st.integers(min_value=HAMPEL_LOOKBACK, max_value=600))
-    def test_property_length_at_or_above_the_lookback_is_accepted(self, length: int) -> None:
+    @given(length=st.integers(min_value=HAMPEL_LOOKBACK + 1, max_value=600))
+    def test_property_length_above_the_lookback_is_accepted(self, length: int) -> None:
         config_dict = _BASE_CONFIG.model_dump()
         config_dict["chunking"]["min_scene_length"] = length
         assert AppConfig.model_validate(config_dict).chunking.min_scene_length == length
 
-    @given(length=st.integers(min_value=1, max_value=HAMPEL_LOOKBACK - 1))
-    def test_property_length_below_the_lookback_is_rejected(self, length: int) -> None:
-        """Bug prevented: a minimum below the splitter's lookback. The splitter
-        scores each frame against the ``HAMPEL_LOOKBACK`` frames before it,
-        once for the whole trace; with a smaller minimum a legal candidate's
-        neighborhood would reach into the previous chunk, and the whole-trace
-        score would no longer equal the per-chunk one."""
+    @given(length=st.integers(min_value=1, max_value=HAMPEL_LOOKBACK))
+    def test_property_length_at_or_below_the_lookback_is_rejected(self, length: int) -> None:
+        """Bug prevented: a minimum at or below the splitter's lookback. The
+        splitter scores each frame once for the whole trace — against the
+        ``HAMPEL_LOOKBACK`` frames before it and after it — and the chunk
+        edges do not shrink those windows; a minimum of the lookback or less
+        lets a legal candidate's forward window reach into the next chunk,
+        and the whole-trace score would no longer equal the per-chunk one."""
         config_dict = _BASE_CONFIG.model_dump()
         config_dict["chunking"]["min_scene_length"] = length
         with pytest.raises(ValidationError, match="min_scene_length"):
             AppConfig.model_validate(config_dict)
+
+    @given(length=st.integers(min_value=HAMPEL_LOOKBACK + 1, max_value=600))
+    def test_property_assignment_above_the_lookback_is_accepted(self, length: int) -> None:
+        """The CLI override path: an assignment inside the bound lands."""
+        config = _BASE_CONFIG.model_copy(deep=True)
+        config.chunking.min_scene_length = length
+        assert config.chunking.min_scene_length == length
+
+    @given(length=st.integers(min_value=1, max_value=HAMPEL_LOOKBACK))
+    def test_property_assignment_at_or_below_the_lookback_is_rejected(self, length: int) -> None:
+        """Bug prevented: ``--min-scene-length`` below the bound accepted
+        silently — the override is applied by assigning the field, and a
+        model without validated assignment never runs the field constraint;
+        a non-positive value then never lets the splitter's right child go."""
+        config = _BASE_CONFIG.model_copy(deep=True)
+        with pytest.raises(ValidationError, match="min_scene_length"):
+            config.chunking.min_scene_length = length
+        assert config.chunking.min_scene_length > HAMPEL_LOOKBACK, "a rejected write leaves the value"
 
 
 class TestConcurrencyValidation:

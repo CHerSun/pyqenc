@@ -10,7 +10,7 @@ written. Four things in it no longer describe the product:
 
 - "The final algorithm" below is the window-mean splitter, which is not
   implemented. Its fast-mode variant failed its gate run on 2026-11-22
-  and was replaced by the causal-Hampel descent (`algorithm.md`); the
+  and was replaced by the Hampel descent (`algorithm.md`); the
   statistic of the window-mean splitter is summarized in
   `slow-chunking.md`.
 - The results below (−4.5%, −2.21%) were measured for that splitter with

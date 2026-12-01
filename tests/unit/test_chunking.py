@@ -2,36 +2,35 @@
 
 Covers the window model (spec ``2026-09-25 file-stream-model``, Req 4/9.4):
 - chunk-id formatting/parsing round-trips (owned by ``VideoStreamChunk``)
-- ``build_chunks``: boundaries + stream duration → windows with
-  boundary-derived frame counts that telescope to the source total
-- ``ChunkingPhase`` sidecar lifecycle: content scoring → split → persist,
+- chunk windows from persisted boundaries: each boundary opens a window,
+  the frame counts telescope to the source total
+- ``ChunkingPhase`` lifecycle: content scoring → split → persist,
   reuse from ``chunking.yaml`` without re-scoring, absent → pending,
   parameter change → re-detect, zero boundaries → whole-video single chunk
+- the content trace's frame axis: the pipeline's PTS index decides the
+  frame count, never a count derived from the decoder
 
-The content scoring is patched at its module seam (it decodes real video);
-the splitter itself runs live in every lifecycle test. The scorer's frame
-axis is tested with scenedetect's own classes replaced by fakes — the
-external decode boundary.
+The phase tests go through ``ChunkingPhase.run()``.  Only the decode
+boundary is replaced — scenedetect's classes by fakes that return a designed
+content-score trace — so the phase's own scoring, split and window
+derivation run live in every test.
 """
 
-from collections.abc import Generator
-from contextlib import contextmanager
+import logging
 from fractions import Fraction
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 import yaml
 
 from pyqenc.app_config import AppConfig, load_app_config
 from pyqenc.app_metrics import NoOpAppMetricsCollector
-from pyqenc.models import ArtifactState, CleanupLevel, PhaseOutcome, SceneBoundary, SizedFingerprint
-from pyqenc.phase import Artifact, PhaseRegistry, RecoveryError
+from pyqenc.models import ArtifactState, CleanupLevel, PhaseOutcome, SizedFingerprint
+from pyqenc.phase import Artifact, PhaseRegistry
 from pyqenc.phases.chunking import (
     ChunkingPhase,
     ChunkingSidecar,
-    build_chunks,
-    content_scoring,
+    SceneRecord,
 )
 from pyqenc.phases.extraction import ExtractionPhase, ExtractionPhaseResult
 from pyqenc.phases.job import JobPhase, JobPhaseResult
@@ -44,7 +43,8 @@ from pyqenc.stream_model import (
     VideoStreamChunk,
     VideoStreamInfo,
 )
-from pyqenc.utils.yaml_utils import load_model, write_yaml_atomic
+from pyqenc.utils.yaml_utils import load_model, save_model, write_yaml_atomic
+from tests.fixtures.scenedetect_fakes import FakeCapture, FakeSceneManager, fake_decode
 
 _STUB_SOURCE_FP = SizedFingerprint(token="0" * 32, size=64)
 """Stub source identity — phases read the job File's fingerprint."""
@@ -75,11 +75,29 @@ def _stream(frame_count: int = _FRAME_COUNT, duration: float = 26.67) -> Extende
     )
 
 
-def _boundaries() -> list[SceneBoundary]:
-    return [
-        SceneBoundary(frame=0,   timestamp_seconds=0.0),
-        SceneBoundary(frame=320, timestamp_seconds=320 * _FRAME_PERIOD_MS / 1000),
-    ]
+def _frame_time(frame: int) -> float:
+    """A frame's timestamp the way the extraction PTS index records it:
+    the frame period rounded to the millisecond."""
+    return round(frame * _FRAME_PERIOD_MS) / 1000
+
+
+def _persisted_phase(
+    work_dir: Path,
+    stream: ExtendedVideoStream,
+    frames: list[int],
+) -> ChunkingPhase:
+    """A phase whose ``chunking.yaml`` already holds boundaries at ``frames``
+    (the stream start included), current for the registry's source."""
+    _write_pts_index(work_dir)
+    save_model(work_dir / "chunking.yaml", ChunkingSidecar(
+        source           = _STUB_SOURCE_FP,
+        min_scene_length = _APP_CONFIG.chunking.min_scene_length,
+        scenes = [
+            SceneRecord(timestamp_seconds=_frame_time(frame), frame=frame)
+            for frame in frames
+        ],
+    ))
+    return _make_phase(work_dir, stream)
 
 
 def _step_trace() -> list[float]:
@@ -90,11 +108,12 @@ def _step_trace() -> list[float]:
     return trace
 
 
-def _write_pts_index(work_dir: Path, frame_count: int = _FRAME_COUNT) -> None:
-    """Write the extraction PTS index (ms-quantized grid, no end marker)."""
+def _write_pts_index(work_dir: Path, frame_count: int = _FRAME_COUNT, first_ms: int = 0) -> None:
+    """Write the extraction PTS index (ms-quantized grid, no end marker); the
+    first frame's PTS is ``first_ms`` — a stream need not start at zero."""
     index_dir = work_dir / "extracted"
     index_dir.mkdir(parents=True, exist_ok=True)
-    lines = [f"{round(i * _FRAME_PERIOD_MS)}" for i in range(frame_count)]
+    lines = [f"{first_ms + round(i * _FRAME_PERIOD_MS)}" for i in range(frame_count)]
     (index_dir / "timestamps.txt").write_text(
         "# timestamp format v2\n" + "\n".join(lines) + "\n", encoding="utf-8",
     )
@@ -180,137 +199,112 @@ class TestChunkIdFormatting:
 
 
 # ---------------------------------------------------------------------------
-# build_chunks — windows + boundary-derived counts
+# Chunk windows from persisted boundaries
 # ---------------------------------------------------------------------------
 
-class TestBuildChunks:
-    def test_windows_from_boundaries(self):
-        """Each boundary opens a [start, end) window; the last closes against
-        the stream duration."""
-        chunks = build_chunks(_boundaries(), _stream())
+def _reused_windows(phase: ChunkingPhase) -> list[VideoStreamChunk]:
+    """Run the phase and return its chunk windows — a run over current
+    boundaries is a reuse."""
+    result = phase.run(dry_run=False)
+    assert result.outcome == PhaseOutcome.REUSED
+    assert all(a.state == ArtifactState.COMPLETE for a in result.chunks)
+    return [artifact.payload for artifact in result.chunks]
+
+
+class TestChunkWindows:
+    def test_each_boundary_opens_a_window(self, tmp_path):
+        """Each persisted boundary opens a [start, end) window; the last
+        closes against the stream duration."""
+        chunks = _reused_windows(_persisted_phase(tmp_path, _stream(), [0, 320]))
         assert len(chunks) == 2
         assert chunks[0].start_timestamp == 0.0
-        assert chunks[0].end_timestamp == pytest.approx(320 * _FRAME_PERIOD_MS / 1000)
-        assert chunks[1].start_timestamp == pytest.approx(320 * _FRAME_PERIOD_MS / 1000)
+        assert chunks[0].end_timestamp == _frame_time(320)
+        assert chunks[1].start_timestamp == _frame_time(320)
         assert chunks[1].end_timestamp == 26.67
 
-    def test_frame_counts_telescope_to_source_total(self):
+    def test_frame_counts_telescope_to_source_total(self, tmp_path):
         """Req 9.4: chunk counts are boundary frame differences, the last
         closing against the source total — Σ chunks == source by construction."""
-        stream  = _stream(frame_count=640)
-        chunks  = build_chunks(_boundaries(), stream)
+        stream = _stream(frame_count=640)
+        chunks = _reused_windows(_persisted_phase(tmp_path, stream, [0, 320]))
         assert [c.frame_count for c in chunks] == [320, 320]
         assert sum(c.frame_count for c in chunks) == stream.frame_count
 
-    def test_unknown_source_total_gives_unknown_last_count(self):
-        """frame_count=0 (unknown sentinel) on the stream → last chunk count
-        is also unknown, never a fabricated number."""
-        stream = _stream(frame_count=0)
-        chunks = build_chunks(_boundaries(), stream)
-        assert chunks[0].frame_count == 320
-        assert chunks[1].frame_count == 0
+    def test_unknown_source_total_gives_unknown_last_count(self, tmp_path):
+        """frame_count=0 (unknown sentinel) on the stream → the last chunk's
+        count is also unknown, never a fabricated number."""
+        chunks = _reused_windows(_persisted_phase(tmp_path, _stream(frame_count=0), [0, 320]))
+        assert [c.frame_count for c in chunks] == [320, 0]
 
-    def test_no_duration_raises(self):
-        """Without a stream duration the last window cannot close — a loud
-        failure, not a silently wrong window."""
+    def test_unknown_duration_fails_the_phase(self, tmp_path):
+        """Bug prevented: a window that silently closes at a guessed end —
+        without a stream duration the last window cannot be closed; the phase
+        fails and names the cause instead of emitting a wrong window."""
         stream = _stream()
         stream = stream.model_copy(update={
             "stream": stream.stream.model_copy(update={
                 "info": stream.stream.info.model_copy(update={"duration_seconds": None}),
             }),
         })
-        with pytest.raises(Exception, match="duration"):
-            build_chunks(_boundaries(), stream)
+        phase = _persisted_phase(tmp_path, stream, [0, 320])
+        result = phase.run(dry_run=False)
+        assert result.outcome == PhaseOutcome.FAILED
+        assert "duration" in result.message.lower()
+        assert result.chunks == []
 
-    def test_chunk_ids_derive_from_windows(self):
+    def test_chunk_ids_derive_from_windows(self, tmp_path):
         """The chunk id is a pure function of the window — never stored."""
-        chunks = build_chunks(_boundaries(), _stream())
-        expected_start = 0.0
-        expected_end = 320 * _FRAME_PERIOD_MS / 1000
-        assert chunks[0].safe_name() == VideoStreamChunk.format_chunk_id(expected_start, expected_end)
+        chunks = _reused_windows(_persisted_phase(tmp_path, _stream(), [0, 320]))
+        expected_end = _frame_time(320)
+        assert chunks[0].safe_name() == VideoStreamChunk.format_chunk_id(0.0, expected_end)
 
-    def test_as_input_carries_the_window(self):
+    def test_as_input_carries_the_window(self, tmp_path):
         """The chunk input is the source + selector + input-side window."""
-        chunks = build_chunks(_boundaries(), _stream())
+        chunks = _reused_windows(_persisted_phase(tmp_path, _stream(), [0, 320]))
         inp = chunks[0].as_input()
         assert str(inp.path).endswith("source.mkv")
         assert inp.selector == "0:0"
         assert inp.start_seconds == 0.0
-        assert inp.duration_seconds == pytest.approx(320 * _FRAME_PERIOD_MS / 1000)
+        assert inp.duration_seconds == pytest.approx(_frame_time(320))
 
 
 # ---------------------------------------------------------------------------
 # Content scoring — the pipeline's frame axis
 # ---------------------------------------------------------------------------
 
-class _FakeStatsManager:
-    """scenedetect's StatsManager for a decoder that scored frames 1..N."""
-
-    def __init__(self) -> None:
-        self.scored = 0
-
-    def metrics_exist(self, frame: int, keys: list[str]) -> bool:
-        return 1 <= frame <= self.scored
-
-    def get_metrics(self, frame: int, keys: list[str]) -> list[float]:
-        return [float(frame)]
-
-
-class _FakeSceneManager:
-    """scenedetect's SceneManager: the "decode" scores a fixed number of frames."""
-
-    scored = 0
-
-    def __init__(self, stats_manager: _FakeStatsManager) -> None:
-        self._stats = stats_manager
-
-    def add_detector(self, detector: object) -> None:
-        return None
-
-    def detect_scenes(self, video: object, show_progress: bool = False) -> None:
-        self._stats.scored = _FakeSceneManager.scored
-
-
-@contextmanager
-def _fake_decoder(scored: int) -> Generator[None]:
-    """Stand in for the decode: scenedetect scores frames 1..*scored*."""
-    _FakeSceneManager.scored = scored
-    with (
-        patch("pyqenc.phases.chunking.StatsManager", _FakeStatsManager),
-        patch("pyqenc.phases.chunking.SceneManager", _FakeSceneManager),
-        patch("pyqenc.phases.chunking.open_video", lambda path: object()),
-    ):
-        yield
-
-
 class TestContentScoringFrameAxis:
     """The content trace is indexed by the pipeline's frames — the frame
     lines of the extraction PTS index — never by a count taken from the
-    decoder."""
+    decoder. The happy path is the lifecycle's fresh run: a cut spike the
+    decoder reports for frame 320 splits the 640-frame index at 320."""
 
-    def test_trace_has_one_score_per_pipeline_frame(self):
-        """Happy path: given the pipeline's frame count, the trace carries
-        exactly that many entries — frame 0 (no predecessor) scores 0 and
-        every pipeline frame after it carries the decoder's score."""
-        with _fake_decoder(scored=5):
-            trace = content_scoring(_stream(), frame_count=6)
-        assert trace == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
-
-    def test_decoder_short_of_the_pipeline_frames_fails(self):
+    def test_decoder_short_of_the_pipeline_frames_fails(self, tmp_path):
         """Bug prevented: boundaries anchored to the wrong frames — when the
         decoder scores fewer frames than the pipeline's index holds, the
-        frames cannot be matched up. The scorer must refuse, naming the
-        first frame it has no score for, rather than pad the trace."""
-        with _fake_decoder(scored=4), pytest.raises(RecoveryError, match=r"no frame 5 of the 6 frames"):
-            content_scoring(_stream(), frame_count=6)
+        frames cannot be matched up. The phase must fail, naming the first
+        frame the decoder has no score for, rather than pad the trace."""
+        _write_pts_index(tmp_path, frame_count=6)
+        phase = _make_phase(tmp_path, _stream())
+        with fake_decode([0.0, 1.0, 2.0, 3.0, 4.0]):     # frames 1..4 only
+            result = phase.run(dry_run=False)
+        assert FakeSceneManager.decodes == 1
+        assert FakeCapture.releases == 1, "a failed scoring still hands the decoder's handle back"
+        assert result.outcome == PhaseOutcome.FAILED
+        assert "no frame 5 of the 6 frames" in result.message
+        assert not (tmp_path / "chunking.yaml").exists()
 
-    def test_decoder_scoring_past_the_pipeline_frames_fails(self):
+    def test_decoder_scoring_past_the_pipeline_frames_fails(self, tmp_path):
         """Bug prevented: a duration-derived frame count taken as the number
         of frames — a decoder that reports more frames than the pipeline's
         index holds must be refused: its extra frames are not the
         pipeline's."""
-        with _fake_decoder(scored=7), pytest.raises(RecoveryError, match=r"frame 6 and beyond"):
-            content_scoring(_stream(), frame_count=6)
+        _write_pts_index(tmp_path, frame_count=6)
+        phase = _make_phase(tmp_path, _stream())
+        with fake_decode([float(frame) for frame in range(8)]):   # frames up to 7
+            result = phase.run(dry_run=False)
+        assert result.outcome == PhaseOutcome.FAILED
+        assert "frame 6 and beyond" in result.message
+        assert not (tmp_path / "chunking.yaml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -327,9 +321,11 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             result = phase.run(dry_run=False)
 
+        assert FakeSceneManager.decodes == 1
+        assert FakeCapture.releases == 1, "the decoder's file handle is handed back after the decode"
         assert result.outcome == PhaseOutcome.COMPLETED
         assert len(result.chunks) == 2
         assert all(a.state == ArtifactState.COMPLETE for a in result.chunks)
@@ -339,10 +335,29 @@ class TestChunkingPhaseLifecycle:
         assert sidecar is not None
         assert sidecar.min_scene_length == _APP_CONFIG.chunking.min_scene_length
         assert [record.frame for record in sidecar.scenes] == [0, 320]
-        # PTS-anchored: the boundary timestamp is the frame's index PTS.
-        assert sidecar.scenes[1].timestamp_seconds == pytest.approx(
-            round(320 * _FRAME_PERIOD_MS) / 1000,
-        )
+        # PTS-anchored: the boundary timestamp is the frame's index PTS, exactly.
+        assert sidecar.scenes[1].timestamp_seconds == _frame_time(320)
+
+    def test_first_window_opens_on_the_first_frames_pts(self, tmp_path):
+        """Bug prevented: the first window hard-anchored at 0.0 — a stream
+        need not start at time zero, and the stream-start boundary is frame
+        0 like any other: its timestamp is that frame's entry in the PTS
+        index, exactly."""
+        work_dir = tmp_path / "work"
+        work_dir.mkdir(parents=True)
+        first_ms = 21
+        _write_pts_index(work_dir, first_ms=first_ms)
+        phase = _make_phase(work_dir, _stream())
+
+        with fake_decode(_step_trace()):
+            result = phase.run(dry_run=False)
+
+        assert result.outcome == PhaseOutcome.COMPLETED
+        assert result.chunks[0].payload.start_timestamp == first_ms / 1000.0
+        sidecar = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
+        assert sidecar is not None
+        assert sidecar.scenes[0] == SceneRecord(frame=0, timestamp_seconds=first_ms / 1000.0)
+        assert sidecar.scenes[1].timestamp_seconds == (first_ms + round(320 * _FRAME_PERIOD_MS)) / 1000.0
 
     def test_reuse_loads_scenes_without_rescoring(self, tmp_path):
         """Bug prevented: re-running scoring on every run — cached boundaries
@@ -352,25 +367,27 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             phase.run(dry_run=False)
 
         phase2 = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
+        with fake_decode(_step_trace()):
             result = phase2.run(dry_run=False)
 
-        scoring_mock.assert_not_called()
+        assert FakeSceneManager.decodes == 0
         assert result.outcome == PhaseOutcome.REUSED
         assert len(result.chunks) == 2
 
     def test_no_sidecar_is_pending(self, tmp_path):
-        """No chunking.yaml → the phase is pending (scoring must run)."""
+        """No chunking.yaml → a dry run reports the phase as pending and
+        decodes nothing."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             result = phase.run(dry_run=True)
+        assert FakeSceneManager.decodes == 0
         assert result.outcome == PhaseOutcome.PENDING
         assert not (work_dir / "chunking.yaml").exists()
 
@@ -382,50 +399,31 @@ class TestChunkingPhaseLifecycle:
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
 
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=[5.0] * 640):
+        with fake_decode([5.0] * 640):
             result = phase.run(dry_run=False)
 
         assert result.outcome == PhaseOutcome.COMPLETED
         assert len(result.chunks) == 1
         assert result.chunks[0].payload.frame_count == 640
 
-    @pytest.mark.parametrize("trace", [
-        _step_trace()[:600],           # the decoder stopped early
-        _step_trace() + [0.0, 0.0],    # a trace longer than the source has frames
-    ], ids=["shorter-than-index", "longer-than-index"])
-    def test_trace_length_mismatch_fails_loudly(self, tmp_path, trace):
-        """Bug prevented: boundaries anchored to the wrong frames — the
-        scoring trace and the PTS index are matched up by frame index, so
-        a trace with another frame count means frames are missing (the
-        tail silently joining the last chunk) or extra (every score after
-        the gap belonging to a different frame). The phase must fail;
-        it must never trim the difference and carry on."""
-        work_dir = tmp_path / "work"
-        work_dir.mkdir(parents=True)
-        _write_pts_index(work_dir)
-        phase = _make_phase(work_dir, _stream())
-
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=trace):
-            result = phase.run(dry_run=False)
-
-        assert result.outcome == PhaseOutcome.FAILED
-        assert "PTS index (640 frames)" in result.message
-        assert f"its length is {len(trace)}" in result.message
-        assert not (work_dir / "chunking.yaml").exists()
-
-    def test_missing_pts_index_fails_loudly(self, tmp_path):
+    def test_missing_pts_index_fails_loudly(self, tmp_path, caplog):
         """Without the extraction PTS index boundaries cannot be anchored —
-        a typed FAILED result, never grid-time guessing."""
+        a typed FAILED result, never grid-time guessing; nothing is decoded.
+
+        Bug prevented: a stack trace for an expected failure — the missing
+        index is a run-state fact the user acts on, reported by the phase's
+        closing status line; the log carries no exception record."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         phase = _make_phase(work_dir, _stream())  # no timestamps.txt written
 
-        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
+        with fake_decode(_step_trace()), caplog.at_level(logging.DEBUG, logger="pyqenc.phases.chunking"):
             result = phase.run(dry_run=False)
 
-        scoring_mock.assert_not_called()
+        assert FakeSceneManager.decodes == 0
         assert result.outcome == PhaseOutcome.FAILED
         assert "PTS index" in result.message
+        assert not [record for record in caplog.records if record.exc_info], caplog.text
 
     def test_identity_mismatch_without_permission_fatals(self, tmp_path):
         """C-2: boundaries of the OLD source's timeline are never current —
@@ -441,7 +439,7 @@ class TestChunkingPhaseLifecycle:
         (legacy / "old.mkv").write_bytes(b"x")
 
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             phase.run(dry_run=False)
         assert (work_dir / "chunking.yaml").exists()
 
@@ -463,21 +461,23 @@ class TestChunkingPhaseLifecycle:
         collector = NoOpAppMetricsCollector()
         config = _APP_CONFIG.model_copy(deep=True)
         phase2 = ChunkingPhase(config, registry, collector=collector)
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()) as scoring_mock:
+        with fake_decode(_step_trace()):
             phase2.run(dry_run=False)
 
-        assert scoring_mock.called, "the identity wipe must invalidate the cached scenes"
+        assert FakeSceneManager.decodes == 1, "the identity wipe must invalidate the cached scenes"
         assert legacy.exists(), "legacy leftovers are deliberately untouched"
         assert (work_dir / "chunking.yaml").exists()
+        restored = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
+        assert restored is not None and restored.source == _STUB_SOURCE_FP
 
-    def test_detection_params_change_redictects_automatically(self, tmp_path):
+    def test_detection_params_change_redetects_automatically(self, tmp_path):
         """C-1: a min-scene-length change discards the persisted boundaries
         — automatic re-detect (user-initiated config edit, nothing deleted)."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             phase.run(dry_run=False)
         assert (work_dir / "chunking.yaml").exists()
 
@@ -485,10 +485,10 @@ class TestChunkingPhaseLifecycle:
         config.chunking.min_scene_length = 30
         registry = _make_registry(work_dir, _stream(), config=config)
         phase2 = ChunkingPhase(config, registry, collector=NoOpAppMetricsCollector())
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()) as scoring_mock:
+        with fake_decode(_step_trace()):
             phase2.run(dry_run=False)
 
-        assert scoring_mock.called, "a detection-parameter change must re-detect"
+        assert FakeSceneManager.decodes == 1, "a detection-parameter change must re-detect"
 
         sidecar = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
         assert sidecar is not None
@@ -504,7 +504,7 @@ class TestChunkingPhaseLifecycle:
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
         phase = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring", return_value=_step_trace()):
+        with fake_decode(_step_trace()):
             phase.run(dry_run=False)
 
         # The key every sidecar written before the retirement carries.
@@ -514,9 +514,9 @@ class TestChunkingPhaseLifecycle:
         write_yaml_atomic(sidecar_path, data)
 
         phase2 = _make_phase(work_dir, _stream())
-        with patch("pyqenc.phases.chunking.content_scoring") as scoring_mock:
+        with fake_decode(_step_trace()):
             result = phase2.run(dry_run=False)
 
-        scoring_mock.assert_not_called()
+        assert FakeSceneManager.decodes == 0
         assert result.outcome == PhaseOutcome.REUSED
         assert [a.payload.frame_count for a in result.chunks] == [320, 320]

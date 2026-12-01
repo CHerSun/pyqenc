@@ -14,7 +14,7 @@ extraction:
 
 chunking:
   min_scene_length: 15  # hard minimum segment length, FRAMES — the only length ruler (the
-                        # splitter stops at statistical uniformity); at least 12, the
+                        # splitter stops at statistical uniformity); more than 12, the
                         # splitter's lookback, so a chunk is never scored against its neighbor
 
 encoding:
