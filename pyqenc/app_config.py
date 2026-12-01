@@ -36,6 +36,7 @@ from pyqenc.constants import (
     CONFIG_FILENAME_HOME,
     FILENAME_CONTROL_CHARS,
     FILENAME_FORBIDDEN_CHARS,
+    HAMPEL_LOOKBACK,
 )
 from pyqenc.models import (
     CodecConfig,
@@ -200,18 +201,27 @@ class ExtractionConfig(BaseModel):
 
 
 class ChunkingConfig(BaseModel):
-    """Chunking phase configuration controlling scene detection.
+    """Chunking phase configuration: the length ruler.
+
+    Everything else the splitter needs is derived from the source itself
+    (local noise scales, outlier significance); the minimum scene length is
+    encoding mechanics, the only user-facing tuning surface.
 
     Attributes:
-        scene_threshold:   Minimum content-change score (0.0–1.0) for the scene
-                           detector to declare a scene boundary. Lower values make
-                           the detector more sensitive.
-        min_scene_length:  Minimum number of frames a scene must contain before it
-                           is eligible to be split off as a separate chunk.
+        min_scene_length: Hard minimum segment length in FRAMES — the only
+                          length ruler. The splitter stops at statistical
+                          uniformity. Always above the splitter's lookback
+                          (:data:`pyqenc.constants.HAMPEL_LOOKBACK`): the
+                          splitter scores every frame once for the whole
+                          trace, against the frames before it and after it,
+                          and a minimum of the lookback or less would let a
+                          chunk's last legal candidate be scored against its
+                          neighbor's first frame.
     """
 
-    scene_threshold:  float
-    min_scene_length: int
+    model_config = ConfigDict(validate_assignment=True)
+
+    min_scene_length: int = Field(gt=HAMPEL_LOOKBACK)
 
 
 class EncodingConfig(BaseModel):
@@ -482,7 +492,8 @@ class AppConfig(BaseModel):
 
     Attributes:
         extraction:   Stream filter settings for the extraction phase.
-        chunking:     Chunking strategy and scene-detection tuning.
+        chunking:     The minimum scene length (frames) — the chunking
+                      phase's only tuning key.
         encoding:     Quality targets, strategies, and encoding tuning.
         optimization: Strategy-selection tuning (tolerance, test basis).
         audio:        Audio processing settings (filter palette, chains, select).

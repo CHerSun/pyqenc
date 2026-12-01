@@ -257,8 +257,8 @@ class RecoveryError(Exception):
     """Fatal recover-time invalidation raised by ``Phase._recover()``.
 
     Raised when persisted state contradicts the current run's inputs so
-    fundamentally that the phase cannot proceed — e.g. a chunking-mode change
-    or an encoding probe change without ``--force``, or a job source mismatch.
+    fundamentally that the phase cannot proceed — e.g. an encoding probe change
+    without ``--force``, or a job source mismatch.
     This is the *invalidation* axis (persisted settings may be read and
     compared), distinct from completeness (presence-based only). The template
     catches it and converts it to the phase's typed ``FAILED`` result.

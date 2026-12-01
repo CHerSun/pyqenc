@@ -54,45 +54,6 @@ Need to check footprints and adjust accordingly for explicitly required values (
 
 ---
 
-## 47. Scene detection threshold search
-
-Default doesn't always produce wanted results.
-Add a searching mechanic, similar to quality search? With something like 15 - 50 range and a starting point of default_config default?
-Target is to get small chunks - not over a minute probably (it is a rare thing for movies to have such a long scene). Something like p90 < 60 seconds, p10 > 2 seconds. But not to split on every min frames (too low value).
-With all params being configurable in the config, including ability to disable the search.
-
-Why? Movies regularly get too long chunks. Long chunk encoding kills the quality knob searching.
-
-Direction update (2026-11-07, from the §140 exp7 re-chunk + the §162 scene-ladder work): the
-LINEAR threshold scan is path-dependent. Measured live on test.mkv: threshold 24 → 21 did not
-just add cuts — 5 added, 4 REMOVED, 2 shifted (94% of boundaries stable): a new earlier cut
-shadows a later one within min_scene_length, so a weaker threshold can make existing cuts
-vanish — retuning churns boundaries non-locally (and orphans attempt investments, §159).
-Proposal: RECURSIVE top-down splitting over the same per-frame scores — split each segment at
-its strongest QUALIFYING change (score ≥ floor, both children ≥ min_frames), recurse until
-nothing qualifies; enforce max chunk length by forced splits at the segment's WEAKEST-change
-point (chunks are encode units, not semantic scenes — the least-disturbing cut is fine).
-Gains: stability (top tree levels invariant to the floor — churn localizes to weak splits),
-no path dependence, bidirectional length control (the p90 < 60 s goal becomes a hard bound),
-deterministic O(n log n) over the §162 stats sidecar (one scoring pass serves both). Design
-bits: keep an absolute score floor (pure relative dominance would split uniform segments at
-their noisiest frame — flash/strobe spikes would dominate the tree top); single-frame spike
-handling (cut at run-end vs spike frame, or windowed score smoothing); combinability with
-scenedetect's AdaptiveDetector (it fixes SCORING for gradual transitions; this changes
-SELECTION — orthogonal).
-
-Encoding scenes, not semantic scenes (2026-11-08, user, from the §140 exp6/7 follow-up): for
-chunking we do NOT need scenedetect's true-scene semantics — we need ENCODING scenes:
-segments homogeneous in encoding difficulty (dark/grainy vs smooth/bright — exactly the mix
-that cost ~300 MB unfixed and ~200 MB after the partial fix in §140's search runs). Check
-whether ffmpeg's own scene scoring (scdet / select=gt(scene,X)) segments by difficulty
-better: it is already in the toolchain (no new dependency) and its score responds to
-different signal components than PySceneDetect's content detector — whose peak demonstrably
-landed ~7 s BEFORE the actual dark→bright transition (exp7 follow-up: the split at the score
-peak left ~7 s of dark inside the "bright" chunk, still converging to CRF 4–6).
-
----
-
 ## 51. (HIGH) QualitySearchV3 is outright broken
 
 One of examples - it gets the same values on CRF 12.0 and 11.5 and starts treading back upwards, even though the direction wasn't exhausted and no passing (opposite result) was achieved.
@@ -571,14 +532,23 @@ Mechanics: per-file pass, no behavior changes; Pylance/Pyright hover on each sym
 
 ---
 
-## 122. Names audit — public/private surface + project vocabulary
+## 122. Names and ownership audit — public/private surface, disowned functions, project vocabulary
 
-Two dimensions:
+Scope: the whole project, every module — not only what one branch touched. Three dimensions:
 
-- **Public/private surface.** Module top-levels are the main concern — they form each module's external contract, and the project wants a MINIMAL contract (coding-standards: "only truly necessary functions should be public"). Many top-levels look internal/implementation-specific but carry no underscore (e.g. `LimiterSummaryRow` — a persisted-form row of one phase's summary table; who outside the module would ever import it?). Per-class members are a lesser concern — same treatment, lower priority.
+- **Public/private surface.** Module top-levels and class members form each module's external contract, and the project wants a MINIMAL contract (coding-standards: "only truly necessary functions should be public"). Many top-levels look internal/implementation-specific but carry no underscore (e.g. `LimiterSummaryRow` — a persisted-form row of one phase's summary table; who outside the module would ever import it?). Rule of thumb: nothing outside the module consumes it → `_`.
+- **Disowned functions** (module-level functions and constants). Code style: "Disowned functions are strongly discouraged. We use OOP approach. Mechanics should be owned by the related class, not written as standalone functions operating on external state." The exceptions are narrow — a helper used across modules, or a seam that keeps logging uniform between phases. For every module-level function and constant: one consuming class → it becomes a method / `staticmethod` / class attribute of that class, private unless something else needs it; used by several modules → it may stay disowned and public.
 - **Vocabulary.** The project has an established vocabulary (attempt/winner, probe facet, fingerprint, sidecar, measure vs evaluate→measure, presence/listing, encoding workspace vs encoded dir, …) — names should USE it. Drifted synonyms and generic names (record, item, result, info where a domain word exists) are the smell.
 
-Process (explicit): produce a TABLE first — current name, proposed name (public→`_private` or rename or unchanged), reasoning — one row per symbol, grouped by module; the user audits and approves; only then the implementation sweep. No drive-by renames.
+How to decide each symbol — record the evidence in the table: its consumers in the package (which classes, which modules), its consumers in the tests, and whether tests reach it directly. A private member is not a test surface (agent-testing.md): where tests call or patch a function that becomes private, they move to the public surface (`Phase.run()`, the API, the CLI) with the external boundary faked. Where a property suite needs to call a pure function directly with generated inputs, that is the one reason to keep a single member public (candidate shape: a public `@staticmethod` on the owning class).
+
+Known instances (2026-11-28, from reviewing the chunking rework against main — the starting point, not the whole audit). The first two are DONE (2026-12-01): the scoring, the splitter and the window builder are members of `ChunkingPhase` (`split_boundaries` a public `staticmethod` — the property suite calls it with generated inputs; the rest private), the constants are private class constants, `chunking_split.py` is gone, and the tests reach the method through `ChunkingPhase.run()` with only the decode boundary faked (`tests/fixtures/scenedetect_fakes.py`).
+
+- `phases/chunking.py`: `SCORER_ONLY_THRESHOLD` and `CONTENT_SCORE_METRIC` (one use each, inside the scoring); `content_scoring` and `build_chunks` — module-level functions whose only consumer is `ChunkingPhase`. DONE.
+- `chunking_split.py`: a whole module with one consumer, `ChunkingPhase`. It was a separate file for a splitter shared by two scoring modes; one of them is gone. DONE.
+- Correct as public, for calibration: `HAMPEL_LOOKBACK` (config bound, CLI, splitter); `parse_frame_timestamps` and `count_frames` in `utils/timestamps.py` (the chunking and the probe phase).
+
+Process (explicit): produce a TABLE first — current name, proposed name (public→`_private`, move to the owner class, or unchanged), reasoning — one row per symbol, grouped by module; the user audits and approves; only then the implementation sweep. No drive-by renames.
 
 ---
 
@@ -1001,51 +971,6 @@ No examples too. Everything is put at the main level `pyqenc -h` only.
 
 ---
 
-## 162. Scene-threshold exploration — make chunking visible before committing to a run
-
-Born from the §140 campaign (2026-11-07): a single 39.5 s chunk mixing a
-~3 s dark opening with bright content dragged av1's searched output to the
-CRF floor on its worst-frame stat — half the merged size sat in one chunk
-that better boundaries would have split. Nothing about this is visible in
-advance: `chunking.scene_threshold` is a blind magic number today (the
-guidance ends at "~15-50 is the meaningful range").
-
-Key mechanic: the expensive part of detection (decode + per-frame content
-scoring) is threshold-INDEPENDENT. One stats pass over the source yields
-every frame's content score; the cut list at any threshold is pure offline
-post-processing. A two-step CLI intent (`scenes`?) can therefore show the
-whole threshold landscape for the price of one scan:
-
-- `pyqenc scenes <source>` — full scoring pass, persisted to a
-  source-fingerprinted sidecar (yaml; survives reruns), then print the
-  threshold LADDER: only the distinct thresholds where the cut set
-  changes, with scene counts ("≥ 27 → 96, ≥ 24 → 108, ≥ 20.3 → 111 …"),
-  computed at the configured min_scene_length.
-- `pyqenc scenes <source> --at 22` — instant from the cached sidecar
-  (rescan only on source fingerprint mismatch); prints the exact break
-  list (timestamps + per-scene durations) and flags outlier lengths (the
-  §47 concern: movies getting overlong chunks).
-
-**Questions to think about:**
-
-- Ladder presentation: change-points only (fewer rows, complete) vs
-  sampled thresholds; is min_scene_length fixed from config or a second
-  axis?
-- Simulator fidelity is a contract: the offline cut computation must
-  equal `detect_scenes()` at the same threshold — same post-processing
-  code path (not a reimplementation) + a calibration property test
-  (simulated cuts == detect_scenes(source, T)).
-- Sidecar home: a scan is useful BEFORE any run/work-dir exists, but
-  pyqenc sidecar conventions live in work dirs — standalone cache
-  location vs work-dir placement (the `config` intent may be the closer
-  precedent).
-- Relationship to §47 (automatic threshold search): complementary —
-  visibility-first manual exploration vs auto-search; does the ladder
-  make auto-search unnecessary, or should auto-search consume the same
-  stats sidecar?
-
----
-
 ## 163. (unlikely) Full-search mode — per-chunk strategy selection instead of the global optimization pass
 
 Idea (user, 2026-11-13): today optimization selects the winning strategies once on its
@@ -1135,7 +1060,154 @@ Idea from 2026-11-21 research, where h265-aq was definitely superior on dark sce
 
 ---
 
-## Last known = 168
+## 169. `chunking.min_scene_length` — accept frames, seconds, or a duration string
+
+SceneDetect's `min_scene_len` takes three forms: int = frames, float = seconds, str = a duration. Ours is an int in frames only (2026-11-23 ruling: keep it that way for now — the splitter's legality check is a frame count, and the validated operating point, 15, is a frame count).
+
+Needs thinking before widening: one canonical internal unit (frames, derived from the source's own frame period) with the other forms converted at config load; whether seconds mean anything to the end-user when the same value also bounds per-chunk statistics; how a seconds value rounds to frames.
+
+---
+
+## 170. Statistical splitter — cleanliness review. EXPERIMENTAL; a few sanity touches, no complex optimization
+
+Status: the tree-like splitting on scenedetect content values (`ChunkingPhase.split_boundaries` in `pyqenc/phases/chunking.py`) is EXPERIMENTAL — review it as a whole before it is trusted. The points below are the known ones; there are probably more. Scope (ruled 2026-11-23): a cleanliness review, not a performance project — a few sanity touches; no complex optimization for the sake of a few seconds.
+
+Known points:
+
+- **The descent repeats work at every split.** Each chunk copies its slice of the content trace and of the significance and sorts ALL its frames by content score — although only frames clearing the significance bar can ever win — so each level re-sorts most of its parent's range. Sanity touch: one candidate order for the whole trace (the qualifying frames by content score); each chunk takes the first candidate inside its legal zone. Same decision, no per-chunk sorting or slicing. The lab version (`tree_descent_cher`) additionally recomputes the whole significance per chunk.
+- **The sliding scorers take a sub-list per frame** (each Hampel z — backward and forward — slices and sorts its window twice; the centered-average jump slices and sums its window). Left as is by the scope above: each frame is visited once, and a maintained ordered window would buy seconds at the price of real complexity.
+
+The significance is defined as a whole-trace function and computed once (`algorithm.md`, Step 1); there is no per-chunk notion in the code. Its exactness for every legal candidate rests on `min_scene_length` exceeding the lookback — with the inclusive right edge of the legal zone (2026-12-01), equality would let a chunk's last legal candidate be scored against the next chunk's first frame — and the config bound, on load and on assignment, is what guarantees it.
+
+Review still owed (user, 2026-12-01): the splitter as a whole, against the points above.
+
+For scale — measured on the 92-min source (under machine load): 8.9 s total, the descent ~4.5 s of it (1,677 chunks; 2.0M frame slots sliced + sorted = 15.4x the trace, while 866 frames = 0.65% could ever win) against an hour of decode.
+
+2026-11-25 extra thoughts: 
+- our moving average looks to be incorrect with still opaque value (diff) for significance. What if we do a new curve of (central_frame - sum(6 neighbors)/6) and apply same hampel to it already? Looks more statistically rational? Hampel on the Laplacian Residual.
+- another alternative to consider - Local Linear Detrending + MAD (fit the line locally, excluding the frame being measured; measure MAD from residual from this fitted line).
+
+---
+
+## 171. A chunk's first frame is never judged by its own search — the merged `vmaf-min` reads low
+
+Per-chunk VMAF statistics skip the session's first reading (the one allowed skip), and a chunk's first frame IS that reading — the search that picks a chunk's quality never sees it. The merged-output session does judge it. Found on test2 (2026-11-24, new chunking against stock chunking).
+
+Where and why:
+
+- Frame 608 (25.333 s) is the first frame of the window 00:00:25.333-00:00:27.000 (40 frames, CRF 19.5). A scene-change frame: content score 1.4 → 21.3, then a decaying blend.
+- Its per-chunk stats pass comfortably — vmaf-min 94.99, vmaf-p10 95.47 against the targets 92.7 and 95.3 — but they are computed on frames 609-647 only.
+- In the merged output frame 608 itself reads VMAF 85.77, a single-frame dip (96.39 before, 95.93 after). libvmaf's features for it: detail loss 0.94 against 0.99 for its neighbors, VIF 1.0 on all scales.
+- It is the merged output's VMAF minimum and the only chunk-first frame of 839 below the vmaf-min target. Everything else is consistent: the psnr/ssim/vif minima equal their winner floors exactly, and the lowest inside-chunk VMAF reading equals the winner floor.
+- Stock chunking shows no dip on the same source only because its window there (22.542-36.667) exhausted at the CRF floor, so this frame was encoded at CRF 6.
+
+Merged VMAF on test2, with and without the chunks' first frames (839 of 132,336 frames = 0.63%):
+
+| Merged reading | all frames | without chunk-first frames | stock run |
+| --- | --- | --- | --- |
+| vmaf-min | 85.77 | 87.72 | 87.72 either way |
+| vmaf-p10 | 95.847 | 95.844 | 95.852 |
+
+The chunks' first frames move the merged `vmaf-min` by 1.96 and the merged `vmaf-p10` by 0.003.
+
+vmaf-p10 on short chunks (minimum scene length 15):
+
+- Chunks of 24 frames or fewer are rare: test1 5 of 116 (4.3%), test2 35 of 839 (4.2%); the median chunk is 65 and 89 frames.
+- There p10 rests on the 2nd-3rd lowest reading (25-47 frames: 3rd-4th; 48-95: 6th-7th).
+- Removing a chunk's worst reading moved its p10 by a point or more in 0 of those 35 chunks (min: 2 of 35); over all lengths 0.3-0.7% for p10 against 2-6% for min.
+- But on short chunks p10 sits close to min — the gap's median is 0.28 points (p90 1.06): one reading of protection, not a broad guard.
+
+What binds the searches today:
+
+- test2: vmaf-min is the tightest statistic in 33 of 839 searches — 16 of them exhaust at the CRF floor because they cannot reach it, 17 pass. vmaf-p10 binds 260 searches.
+- test1: vmaf-min binds 1 of 116 searches, vmaf-p10 binds 46.
+
+Options (user, 2026-11-24) — needs thinking:
+
+1. Report two merged VMAF minimum readings: over all frames, and without the chunks' first frames — both shown, with a short explanation. Nothing is skipped; the second reading is an additional view.
+2. Stop targeting vmaf-min and target vmaf-p10 instead. p10 already binds most searches and is insensitive to the chunks' first frames (0.003). Dropping the vmaf-min target would change only the 33 searches where it binds, the 16 exhausting ones most: today they go to the CRF floor for a target they cannot reach.
+3. Stop skipping a chunk's first reading — NOT AN OPTION: it skews quality too much (already tested). Possible only with a way to tune that one frame and not the whole chunk.
+
+Harness note: the merged-vs-winner consistency check exists only as scratch scripts in the research tmp folder (`check_invariant.py`, `merged_vmaf_min.py`, `first_frame_data.py`); the spec's "the e2e harness checks all four" is not implemented in the repo's tests. A VMAF dip counts as explained only once the low frame is located and shown to be a chunk's first frame.
+
+---
+
+## 172. Review video — per-frame measures and chunk breaks drawn over the source (generic, in prod code)
+
+The chunking research has a standalone review tool (`scripts/review_encode.py`): the whole movie re-encoded ultrafast at a fixed CRF with, drawn on every frame, a running timecode and frame number, every listed boundary (colored border + label) and a scrolling strip of per-frame traces. One pass over it was the most productive review instrument of that work — it showed wrong boundaries and missed ones alike. Proposal (user, 2026-11-27): view ANY video like this, as an end user, not only from a dev script — move the drawing into prod code as one generic method.
+
+Inputs:
+
+- Measures to plot: all of equal length, the video's frame count. Each with a range (default: its own min-max) and a color (default: a predefined palette, up to 8 colors).
+- Breakpoints: any number of lists of any length (a list of lists), each list its own color.
+- Distinct coloring and labels for both — one label set for measures, one for breakpoints.
+- Base layer: the source re-encoded ultrafast at a fixed CRF (an argument; default say 25), everything drawn on top.
+
+Use cases:
+
+- The research script: any video, any wanted chunking algorithms — each gives its own breakpoints in its own color. It collects and processes the data, then calls the generic method.
+- From a real run — the main CLI `measure` intent, or a sub-item of the Merge phase behind a flag: the merged video's per-frame metrics (vmaf, psnr, ssim, vif) and its bitrate, plus the actual chunk breaks.
+
+What the script does today (all of it carries over):
+
+- Three processes in a pipe: ffmpeg decodes the source into the process, OpenCV draws on each frame, a second ffmpeg encodes the canvas (libx264 ultrafast, CRF 20; the audio is re-encoded to AAC or dropped). The strip is one pre-computed pixel row per trace, cleared and redrawn every frame.
+- Cost on the short sample (9,526 frames, 6.6 min, 2 pinned cores, machine under load): 6 min to draw and encode; the ultrafast h265 probe encode of the same source 20 min, its PSNR/SSIM pass 6 min.
+- Gotchas met on the way: ffprobe's default output is not in the requested order (ask for JSON); filtergraph options need second-level escaping (a fontfile path's colon; no colons in drawtext text); a window statistic must be shown as an event on its peak frame — continuous values read as misaligned.
+
+Questions to think about:
+
+- Where it lives and how it is reached: module and public function (`api-architecture.md`), the CLI surface (a `measure` flag or a Merge sub-item), config keys (on/off, CRF, which measures, palette).
+- How it draws: in-process with OpenCV — today only a transitive dependency (scenedetect) — or through ffmpeg filters. An OpenCV import in prod is a dependency decision (`dependencies.md`).
+- The data of a real run: per-frame metric vectors exist in the measurer (subsampled when sampling > 1 — the index mapping lives there); the bitrate of the merged output is its ffprobe packet sizes; which crop or scale the base layer uses.
+- Output: where the file goes (next to the merged output), its name, its cleanup level (deliverable or intermediate).
+- Spec-sized (public surface, 3+ files): spec first, then branch + PR.
+
+---
+
+## 174. Fast chunking fails on a source where scenedetect's frame numbers collide (one frame in three unscored)
+
+Found 2026-11-27 while preparing review videos; not run through the pipeline — shown on the first 5 seconds of the source with the same classes and calls the scorer makes.
+
+Where and why (the 107-minute 10-bit HEVC sample — five audio tracks, three subtitle tracks, a second `mjpeg` video stream):
+
+- scenedetect's OpenCV backend derives a frame's number from OpenCV's `CAP_PROP_POS_MSEC` (the timestamp), rounded to the frame rate. On this source OpenCV reports every timestamp half a frame late: 21, 63, 104, 146 ms for frames whose container pts are 0, 42, 83, 125 ms. At 24 fps that rounds to 1, 2, 2, 4, 5, 5, 7, 8, 8…
+- So two consecutive frames get the same number and the next number is never used. In the stats manager one frame in three has no score, frame 1 among them; of a colliding pair the later frame overwrites the earlier one.
+- The content scoring (`ChunkingPhase._content_scoring`) asks for frame 1 and raises RecoveryError ("The content decoder scored no frame 1 of the N frames in the PTS index") — the chunking phase fails on this source.
+- Not reproduced on the other samples (h264 1080p24 and two HEVC 23.976): their numbers run 0, 1, 2, 3… What makes OpenCV offset the timestamps on this file is not established — its container start (0) and whole-millisecond pts look like the others'.
+- Bycatch: the research census's content trace for this sample is the collided one (102,517 distinct frame numbers for 153,776 frames); every census figure computed from it is off.
+
+What works: keying the scores by the decoded-frame counter (`CAP_PROP_POS_FRAMES` − 1) instead of the timestamp. Every frame scored (checked on 5 seconds), and on two other samples the scores are identical to the timestamp-keyed decode (119 of 119 each).
+
+Questions to think about:
+
+- Where the fix lives: a `VideoStreamCv2` subclass in prod whose `position` is the counter (it is an overridable property), a wrapper around `detect_scenes`, or the PyAV backend (a new dependency — `dependencies.md`).
+- Whether the scorer should not depend on the library's frame numbering at all — frames fed from an ffmpeg pipe, counted by the pipeline.
+- Keep the exact-frame-count guard as it is: it is what turns this into a loud failure instead of a silently wrong trace.
+
+---
+
+## 175. A very fine-detailed measurement graph
+
+Current graph is nice overall, but sometimes I need to see the chunks and measured quality inside them - to better understand how to split.
+I've been thinking about it. A table output we have in a script is really awesome. But I also want to see this graphed (as an option-gated thing).
+
+A really long graph, with individual lanes of quality. With chunk positions marked across them.
+
+Probably a horizontal scale of something like min_scene_length to 1 pixel (say, 170k frames ~= 11.3k pixels horizontally).
+Vertical scale should be limited, say, 200 pixels per lane (so, 4*200 ~= 800 + padding, axis, title, etc).
+
+Basically, like an ECG - a long line of readings, scrolled horizontally.
+
+Also, this means putting into prod:
+
+- a table (frame number, timestamp, raw inputs (content val and all measured things), calculated ratios, break points (bool yes/no)) 
+- a video graphing (todo 172). 
+
+also gated behind flags. Probably available from both merge phase and from explicit `measure` intent.
+
+---
+
+## Last known = 175
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.

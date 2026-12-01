@@ -95,6 +95,21 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   (`<phase>.yaml`); key-bearing (optimization, probe, chunking) or replay-only
   (encoding, merge) per phase.
 
+## Chunking
+
+- **content scoring** — the producer of the splitter's input, the per-frame
+  **content-score trace**: one decode, PySceneDetect used purely as a scorer
+  via its stats manager (its cut logic and threshold play no role).
+- **splitter** — the boundary selector (`ChunkingPhase.split_boundaries`):
+  the Hampel descent. Each chunk is offered its frames in descending
+  content score; the first candidate far enough from both edges whose local
+  significance — the larger of two Hampel z's, one against the frames
+  strictly before it and one against the frames strictly after it, guarded
+  by a raw floor and a centered-average jump — exceeds the bar splits it;
+  both children repeat; a chunk with no qualifying candidate is
+  statistically uniform and stays whole. Boundaries are PTS-anchored
+  exactly.
+
 ## Optimization
 
 - **test basis** — the chunks the strategies are tested on before full-length
