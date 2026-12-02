@@ -178,7 +178,7 @@ Covered by the cleanup branch and closed: old §4 (ruff gate), §5 (metrics spy 
 
 Deferred as costly/structural:
 
-- encoding⇄optimization import cycle (marked `# deferred: circular import` at 3 sites) — worth breaking properly.
+- encoding⇄optimization import cycle — 2026-12-02: one site remains (optimization.py's function-local `_encode_pairs`/`_recover_pairs` import; the other two fell away with the encoding.py restructure). On 3.15 (PEP 810) the deferral can move to a top-level `lazy import`, satisfying the top-level-imports rule without function-local imports — but laziness does not dissolve the cycle itself (PEP 810), so the proper fix is still re-homing the shared pair-mechanics per the §57 pattern.
 - Test fixture factories duplicated across files (Strategy/CodecConfig, extended-stream, encoded-chunk builders) → conftest consolidation.
 - `EncodedChunk` composition duplicated (`_pair_placeholder` vs `build_encoded_chunk` shapes).
 - measure→extraction private imports (`_probe_streams_json`, `_video_info`) and api→measure `_parse_duration` — re-homing per §57.
