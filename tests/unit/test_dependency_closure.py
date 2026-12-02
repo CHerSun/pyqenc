@@ -13,7 +13,7 @@ from typing import ClassVar
 
 import pytest
 
-from pyqenc.api import extract_streams, process_audio
+from pyqenc.api import _build_registry, extract_streams, process_audio
 from pyqenc.app_config import load_app_config
 from pyqenc.app_metrics import NoOpAppMetricsCollector
 from pyqenc.models import CleanupLevel
@@ -23,7 +23,6 @@ from pyqenc.phase import (
     PhaseOutcome,
     PhaseResult,
     Recovery,
-    _build_registry,
     dependency_closure,
 )
 from pyqenc.phases.audio import AudioPhase

@@ -20,11 +20,12 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
     BRACKET_LEFT,
@@ -195,10 +196,6 @@ class MergeSidecar(BaseModel):
     output_dir: LongPathYaml
     summary:    list[StrategyRow] = Field(default_factory=list)
 
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.app_metrics import AppMetricsCollector
 
 logger = logging.getLogger(__name__)
 

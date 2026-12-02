@@ -19,13 +19,14 @@ import logging
 import os
 from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from pydantic import BaseModel
 lazy from scenedetect import ContentDetector, SceneManager, StatsManager
 lazy from scenedetect.backends.opencv import VideoStreamCv2
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import HAMPEL_LOOKBACK
 from pyqenc.models import (
     ArtifactState,
@@ -52,11 +53,6 @@ from pyqenc.utils.log_format import fmt_key_value_table
 from pyqenc.utils.timestamps import parse_frame_timestamps
 from pyqenc.utils.yaml_utils import load_model, save_model
 lazy from pyqenc.utils.alive import alive_bar
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.app_metrics import AppMetricsCollector
-
 
 logger = logging.getLogger(__name__)
 

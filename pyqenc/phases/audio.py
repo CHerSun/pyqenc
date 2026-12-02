@@ -15,17 +15,12 @@ import logging
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import ClassVar, Self
 
 from pydantic import BaseModel, Field
 
-from pyqenc.utils.log_format import fmt_key_value_table
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig, SelectEntry
-    from pyqenc.app_metrics import AppMetricsCollector
-
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig, SelectEntry
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.audio.chain import (
     ChainExecutionError,
     ResolvedChain,
@@ -58,6 +53,7 @@ from pyqenc.utils.alive import AdvanceState, ProgressBar
 from pyqenc.utils.concurrency import run_bounded
 from pyqenc.utils.disk_space import InsufficientSpaceError, SpaceGuard
 from pyqenc.utils.fs import remove_stale_tmp_files
+from pyqenc.utils.log_format import fmt_key_value_table
 from pyqenc.utils.yaml_utils import load_model, save_model
 
 logger = logging.getLogger(__name__)

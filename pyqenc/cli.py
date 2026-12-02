@@ -11,11 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.models import EncodingPlan
+from typing import Literal
 
 import pyqenc
 from pyqenc.api import (
@@ -25,7 +21,7 @@ from pyqenc.api import (
     process_audio,
     run_pipeline,
 )
-from pyqenc.app_config import load_app_config
+from pyqenc.app_config import AppConfig, load_app_config
 from pyqenc.app_metrics import flush_all_metrics
 from pyqenc.constants import (
     CONFIG_DIR_HOME,
@@ -39,6 +35,7 @@ from pyqenc.constants import (
 from pyqenc.models import (
     CleanupLevel,
     CropParams,
+    EncodingPlan,
     ScaleMode,
     ScaleSpec,
 )

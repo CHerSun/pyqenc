@@ -18,8 +18,10 @@ This module defines the structural backbone of the phase object model:
                         its instance).
 - ``CleanupLevel``    — re-exported from ``models`` for convenience.
 - ``Strategy``        — re-exported from ``models`` for convenience.
-- ``_build_registry`` — factory that constructs all phase objects in execution
-                        order, wires their dependencies, and returns the registry.
+- ``dependency_closure`` — topological order over the phase classes' static
+                        ``DEPENDS_ON`` declarations (registry construction
+                        order; the registry factory itself lives in
+                        ``pyqenc.api``, the composition root).
 
 Every phase inherits ``Phase``, whose single concrete ``run()`` owns the
 uniform footprint — memoization guard, skip check, dependency resolution,
@@ -38,18 +40,18 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
-from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import ClassVar, Self
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import FAILURE_SYMBOL_MINOR, SUCCESS_SYMBOL_MINOR, WARNING_SYMBOL
-from pyqenc.models import ArtifactState, CleanupLevel, CropParams, PhaseOutcome, Strategy
+from pyqenc.models import (
+    ArtifactState,
+    CleanupLevel,
+    PhaseOutcome,
+    Strategy,
+)
 from pyqenc.utils.log_format import emit_phase_banner, emit_phase_start, log_recovery_line
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.app_metrics import AppMetricsCollector
-    from pyqenc.models import EncodingPlan
 
 __all__ = [
     "Artifact",
@@ -65,7 +67,6 @@ __all__ = [
     "Recovery",
     "RecoveryError",
     "Strategy",
-    "_build_registry",
     "dependency_closure",
 ]
 
@@ -858,127 +859,3 @@ def dependency_closure(terminals: Sequence[type[Phase]]) -> tuple[type[Phase], .
     for terminal in terminals:
         visit(terminal)
     return tuple(order)
-
-
-# ---------------------------------------------------------------------------
-# Phase registry factory
-# ---------------------------------------------------------------------------
-
-def _build_registry(
-    config:      AppConfig,
-    plan:        EncodingPlan | None,
-    source:      Path,
-    work_dir:    Path,
-    force:       bool,
-    cleanup:     CleanupLevel,
-    no_metrics:  bool,
-    collector:   AppMetricsCollector,
-    crop_params: CropParams | None = None,
-    materialize: bool              = False,
-    *,
-    terminals:   tuple[type[Phase], ...],
-) -> PhaseRegistry:
-    """Construct the phase objects for a run and wire their dependencies.
-
-    The registry contains exactly ``dependency_closure(terminals)`` — the
-    static ``DEPENDS_ON`` declarations alone decide membership and
-    construction order; there is no hand-curated phase list and no omission
-    special case. ``video_required`` is not a parameter: it is DERIVED here
-    (the closure reaching the video chain) and forwarded to
-    ``ExtractionPhase``, which uses it for the timestamps artifact and the
-    video artifact row's want — the video stream's material components that
-    audio-only runs must not touch.
-
-    ``JobPhase`` receives all volatile per-run parameters (``source``,
-    ``work_dir``, ``force``, ``cleanup``, ``no_metrics``) as plain kwargs and
-    stores them on ``JobPhaseResult`` so all downstream phases can read them
-    via ``self._deps[JobPhase]``.  ``ProbePhase`` — constructed only
-    when the closure reaches it — additionally receives the run's ``plan``,
-    carrying it on its result as the video chain's entry context; an
-    audio-only closure contains no Probe and needs no plan at all.  All other
-    phases are constructed with only ``(config, registry,
-    collector=collector)`` — they never receive volatile args directly.
-
-    The registry is a plain ``dict`` keyed by phase *class* (not instance),
-    preserving insertion order (Python 3.7+).
-
-    Args:
-        config:      Full validated application configuration.
-        plan:        The run's resolved encoding plan
-                     (:meth:`AppConfig.build_encoding_plan` output); may be
-                     ``None`` only when the closure contains no Probe.
-        source:      Resolved path to the source video file.
-        work_dir:    Working directory for all pipeline artifacts.
-        force:       When ``True``, wipe existing artifacts before running.
-        cleanup:     Artifact retention policy applied after encoding.
-        no_metrics:  When ``True``, skip writing ``metrics.yaml`` files.
-        collector:   Metrics collector injected into every phase constructor.
-        crop_params: Optional manual crop override forwarded to ``ProbePhase``
-                     (video chain only); ``None`` falls back to cached value
-                     in ``probe.yaml``, then auto-detection.
-        terminals:   The run's terminal phase classes, in drive order — the
-                     closure input that defines the registry.
-
-    Returns:
-        A ``PhaseRegistry`` (ordered dict) mapping each phase class to its
-        constructed instance. Iterating the values yields phases in
-        topological (construction) order.
-    """
-    # Deferred imports to avoid circular dependencies at module load time.
-    from pyqenc.phases.chunking import ChunkingPhase
-    from pyqenc.phases.encoding import EncodingPhase
-    from pyqenc.phases.extraction import ExtractionPhase
-    from pyqenc.phases.job import JobPhase
-    from pyqenc.phases.merge import MergePhase
-    from pyqenc.phases.optimization import OptimizationPhase
-    from pyqenc.phases.probe import ProbePhase
-
-    # The video chain: everything downstream of extraction that consumes
-    # video-derived materials. A closure reaching any of these means the run
-    # requires the video stream's material components.
-    video_chain: frozenset[type[Phase]] = frozenset(
-        {ProbePhase, ChunkingPhase, OptimizationPhase, EncodingPhase, MergePhase},
-    )
-    order = dependency_closure(terminals)
-    video_required = not video_chain.isdisjoint(order)
-
-    registry: PhaseRegistry = {}
-    for cls in order:
-        if cls is JobPhase:
-            # JobPhase receives all volatile kwargs — it stores them on
-            # JobPhaseResult so downstream phases can access them via
-            # _deps[JobPhase].
-            registry[cls] = JobPhase(
-                config,
-                registry,
-                source    = source,
-                work_dir  = work_dir,
-                force     = force,
-                cleanup   = cleanup,
-                no_metrics = no_metrics,
-                collector = collector,
-            )
-        elif cls is ExtractionPhase:
-            registry[cls] = ExtractionPhase(
-                config,
-                registry,
-                video_required = video_required,
-                materialize    = materialize,
-                collector      = collector,
-            )
-        elif cls is ProbePhase:
-            # crop_params is forwarded here (not to JobPhase) so ProbePhase
-            # owns crop detection and manual overrides. The plan is the video
-            # chain's entry context; a registry containing Probe always
-            # carries it.
-            assert plan is not None, "video registry carries the plan"
-            registry[cls] = ProbePhase(
-                config,
-                registry,
-                crop_params = crop_params,
-                collector   = collector,
-                plan        = plan,
-            )
-        else:
-            registry[cls] = cls(config, registry, collector=collector)
-    return registry
