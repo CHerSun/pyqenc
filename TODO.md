@@ -178,7 +178,7 @@ Covered by the cleanup branch and closed: old §4 (ruff gate), §5 (metrics spy 
 
 Deferred as costly/structural:
 
-- encoding⇄optimization import cycle (marked `# deferred: circular import` at 3 sites) — worth breaking properly.
+- encoding⇄optimization import cycle — 2026-12-02: one site remains (optimization.py's function-local `_encode_pairs`/`_recover_pairs` import; the other two fell away with the encoding.py restructure). On 3.15 (PEP 810) the deferral can move to a top-level `lazy import`, satisfying the top-level-imports rule without function-local imports — but laziness does not dissolve the cycle itself (PEP 810), so the proper fix is still re-homing the shared pair-mechanics per the §57 pattern.
 - Test fixture factories duplicated across files (Strategy/CodecConfig, extended-stream, encoded-chunk builders) → conftest consolidation.
 - `EncodedChunk` composition duplicated (`_pair_placeholder` vs `build_encoded_chunk` shapes).
 - measure→extraction private imports (`_probe_streams_json`, `_video_info`) and api→measure `_parse_duration` — re-homing per §57.
@@ -212,13 +212,9 @@ Investigation needed.
 
 ---
 
-## 76. Reevaluate Python 3.15.x (lazy imports) — needs thinking
+## 76. Free-threaded Python builds (PEP 779) — needs thinking
 
-2026-10-02, after migrating to 3.14.7: 3.15 ships lazy imports (deferred module import) — should significantly cut CLI startup time; worth a dedicated evaluation+migration pass in a few months. Also worth watching in the same pass: free-threaded builds (PEP 779, officially supported since 3.14) for CPU-bound Python sections.
-
-3.15 initial release is 2026-10-09. Adds lazy imports, changes default file encoding to UTF-8, maybe more (need to check).
-
-Pandas, numpy, opencv - all look already adapted to 3.15 with wheels built.
+2026-10-02; re-scoped 2026-12-02 (the lazy-imports half landed with the Python 3.15 migration, 0.41.0): free-threaded builds for CPU-bound Python sections (officially supported since 3.14) — worth an evaluation pass for the measure/limiter hot paths.
 
 ---
 
@@ -290,6 +286,8 @@ Effort shape (continuation of the 2026-09-30 cleanup lineage):
 - Build an inventory first: long functions across `pyqenc/` (simple AST/line count scan; `scc` sizing per cleanup conventions) — do not eyeball.
 - For each candidate: assess whether a CLEAN logic separation exists (per-item loaders vs aggregators, stages of a pipeline, decision vs mechanics). Candidates, not mandates — some long functions are honestly one thing and splitting them would only scatter their story.
 - Rule of thumb to validate: the split is right when each part's footprint (inputs → outputs) can be stated in one sentence.
+
+pyright complexity as a guidance where to check?
 
 ---
 
