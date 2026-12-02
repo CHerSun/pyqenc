@@ -23,11 +23,12 @@ import random
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig, TestBasisConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import (
     ENCODED_OUTPUT_DIR,
     ENCODING_WORKSPACE_DIR,
@@ -75,12 +76,15 @@ from pyqenc.utils.disk_space import InsufficientSpaceError, SpaceGuard
 from pyqenc.utils.fs import safe_stat_size
 from pyqenc.utils.log_format import fmt_key_value_table
 from pyqenc.utils.yaml_utils import load_model, save_model
+lazy from pyqenc.phases.encoding import (
+    ChunkEncoder,
+    _encode_pairs,
+    _orphaned_strategy_dirs,
+    _pair_rows,
+    _recover_pairs,
+    read_winner_sidecar,
+)
 lazy from pyqenc.utils.visualization import QualityMeasurer
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig, TestBasisConfig
-    from pyqenc.app_metrics import AppMetricsCollector
-    from pyqenc.phases.encoding import ChunkEncoder
 
 logger = logging.getLogger(__name__)
 
@@ -796,8 +800,6 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
 
     def _pair_ledger(self, work_dir: Path, strategies: list[Strategy]) -> list[Artifact]:
         """The per-pair ledger plus orphaned-strategy rows."""
-        from pyqenc.phases.encoding import _pair_rows
-
         rows: list[Artifact] = _pair_rows(
             work_dir, self._test_chunks, strategies,
             # Test encodes are always measured (fixed-quality spec Req 8.1)
@@ -846,11 +848,6 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
         crop       = self._deps[ProbePhase].crop
 
         current_sampling = self._config.measurement.sampling
-
-        from pyqenc.phases.encoding import (
-            _encode_pairs,
-            _recover_pairs,
-        )  # deferred: circular import (encoding <-> optimization)
 
         strategies_to_test = self._strategies_to_test
 
@@ -1380,8 +1377,6 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
         Returns:
             Worst-chunk values as the targeted role.
         """
-        from pyqenc.phases.encoding import read_winner_sidecar
-
         winners_by_chunk = {w.chunk.safe_name(): w for w in winners}
         per_chunk: list[TargetedMetrics] = []
         for chunk in test_chunks:
@@ -1574,8 +1569,6 @@ def _orphan_strategy_rows(work_dir: Path, strategies: list[Strategy]) -> list[Ar
     pair ledger; encoding's winner-layer curation deletes the directories
     themselves on its recovery (Req 17).
     """
-    from pyqenc.phases.encoding import _orphaned_strategy_dirs
-
     rows: list[Artifact[StreamFile]] = []
     for strategy_dir in _orphaned_strategy_dirs(work_dir, strategies):
         rows.append(Artifact(
@@ -1631,7 +1624,6 @@ def _make_encoder(
     Returns:
         Configured ``ChunkEncoder`` instance.
     """
-    from pyqenc.phases.encoding import ChunkEncoder
     return ChunkEncoder(
         quality_measurer = QualityMeasurer(work_dir),
         work_dir          = work_dir,

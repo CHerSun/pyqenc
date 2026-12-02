@@ -178,10 +178,10 @@ Covered by the cleanup branch and closed: old §4 (ruff gate), §5 (metrics spy 
 
 Deferred as costly/structural:
 
-- encoding⇄optimization import cycle — 2026-12-02: one site remains (optimization.py's function-local `_encode_pairs`/`_recover_pairs` import; the other two fell away with the encoding.py restructure). On 3.15 (PEP 810) the deferral can move to a top-level `lazy import`, satisfying the top-level-imports rule without function-local imports — but laziness does not dissolve the cycle itself (PEP 810), so the proper fix is still re-homing the shared pair-mechanics per the §57 pattern.
+- encoding⇄optimization import cycle — 2026-12-02 (imports-cleanup): STOPGAP LANDED — optimization's six deferred sites (5 function-local + 1 TYPE_CHECKING) are now one top-level `lazy from pyqenc.phases.encoding import …` (PEP 810), satisfying the top-level-imports rule. The cycle itself remains: encoding eagerly imports `OptimizationPhase`/`OptimizationPhaseResult` (dep key + typing, encoding.py), optimization lazily imports encoding's pair-mechanics (`ChunkEncoder`, `_encode_pairs`, `_recover_pairs`, `_pair_rows`, `read_winner_sidecar`, `_orphaned_strategy_dirs`) — five of them underscore-private crossing modules. PROPER FIX (user-ruled final solution): re-home the shared pair-mechanics into a third module both import (per the §57 pattern) — encoding keeps the phase shell, optimization consumes the mechanics, the underscore breach disappears with the cycle.
 - Test fixture factories duplicated across files (Strategy/CodecConfig, extended-stream, encoded-chunk builders) → conftest consolidation.
 - `EncodedChunk` composition duplicated (`_pair_placeholder` vs `build_encoded_chunk` shapes).
-- measure→extraction private imports (`_probe_streams_json`, `_video_info`) and api→measure `_parse_duration` — re-homing per §57.
+- measure→extraction private imports (`_probe_streams_json`; `_video_info` fell away) and api→measure `_parse_duration` — re-homing per §57.
 - Broader test-surface rework beyond metrics (string-format pinning etc.); skipped integration tests need a real run on a media sample.
 
 ---

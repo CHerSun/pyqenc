@@ -21,10 +21,11 @@ Responsibilities:
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
+from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import TEMP_SUFFIX
 from pyqenc.models import (
@@ -46,9 +47,6 @@ from pyqenc.phase import (
 from pyqenc.stream_model import LongPathYaml, ProbedFile
 from pyqenc.utils.fs import remove_stale_tmp_file
 from pyqenc.utils.yaml_utils import load_model, save_model
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
 
 # ---------------------------------------------------------------------------
 # job.yaml — the human-facing identity record (re-homed sidecar, Req 21)

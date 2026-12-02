@@ -16,10 +16,11 @@ from dataclasses import dataclass, field
 from dataclasses import replace as _dc_replace
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector, ConvergenceUpdate
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
@@ -100,9 +101,6 @@ from pyqenc.utils.log_format import (
 )
 from pyqenc.utils.yaml_utils import load_model, save_model
 lazy from pyqenc.utils.visualization import QualityMeasurer
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
 
 # ---------------------------------------------------------------------------
 # Per-attempt / winner sidecars (re-homed, Req 21)

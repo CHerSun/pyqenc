@@ -20,11 +20,12 @@ subsequent runs skip re-probing.
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from pydantic import BaseModel
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import CROP_SOURCE_DETECTED, CROP_SOURCE_MANUAL, TEMP_SUFFIX
 from pyqenc.models import (
     CropParams,
@@ -56,10 +57,6 @@ from pyqenc.utils.ffmpeg_runner import FrameCountError, get_frame_count
 from pyqenc.utils.fs import remove_stale_tmp_file
 from pyqenc.utils.timestamps import count_frames
 from pyqenc.utils.yaml_utils import load_model, save_model
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.app_metrics import AppMetricsCollector
 
 # ---------------------------------------------------------------------------
 # probe.yaml — the slow-facet sidecar (re-homed, Req 21)

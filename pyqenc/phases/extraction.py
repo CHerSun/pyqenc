@@ -26,11 +26,12 @@ import subprocess
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, assert_never
+from typing import Any, ClassVar, TypeIs, assert_never
 
 from pydantic import BaseModel
 
-from pyqenc.app_metrics import AppMetricKey
+from pyqenc.app_config import AppConfig
+from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import (
     CHAPTERS_FILENAME,
     EXTRACTED_DIR,
@@ -72,10 +73,6 @@ from pyqenc.utils.ffmpeg_runner import FFmpegInput, FFmpegRequest, run_ffmpeg
 from pyqenc.utils.fs import remove_stale_tmp_files
 from pyqenc.utils.log_format import fmt_size_mb
 from pyqenc.utils.yaml_utils import load_model, save_model
-
-if TYPE_CHECKING:
-    from pyqenc.app_config import AppConfig
-    from pyqenc.app_metrics import AppMetricsCollector
 
 # ---------------------------------------------------------------------------
 # extraction.yaml — the stream inventory sidecar (re-homed, Req 21)

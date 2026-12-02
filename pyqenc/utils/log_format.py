@@ -10,10 +10,10 @@ at ``info`` level and the pattern is too mechanical to benefit from separation.
 """
 # CHerSun 2026
 
-import decimal
 import hashlib
 import logging
 from collections.abc import Mapping
+from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING
 
 from pyqenc.constants import (
@@ -30,15 +30,13 @@ from pyqenc.models import ArtifactState
 from pyqenc.quality_metrics import MetricStatKey, TargetedMetrics
 
 if TYPE_CHECKING:
-    from decimal import Decimal
-
     from pyqenc.phase import Artifact
 
 logger = logging.getLogger(__name__)
 
 # Quantizer for floor-truncating metric values to METRIC_LOG_DECIMAL_PLACES.
 # Built once at import time so formatting stays cheap.
-_METRIC_LOG_QUANTIZER = decimal.Decimal(10) ** -METRIC_LOG_DECIMAL_PLACES
+_METRIC_LOG_QUANTIZER = Decimal(10) ** -METRIC_LOG_DECIMAL_PLACES
 
 
 def fmt_metric_value(value: float) -> str:
@@ -54,7 +52,7 @@ def fmt_metric_value(value: float) -> str:
     Returns:
         Truncated string representation with ``METRIC_LOG_DECIMAL_PLACES`` decimal places.
     """
-    return str(decimal.Decimal(str(value)).quantize(_METRIC_LOG_QUANTIZER, rounding=decimal.ROUND_FLOOR))
+    return str(Decimal(str(value)).quantize(_METRIC_LOG_QUANTIZER, rounding=ROUND_FLOOR))
 
 
 def fmt_metric_summary(
