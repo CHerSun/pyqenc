@@ -48,8 +48,8 @@ from pyqenc.utils.concurrency import run_bounded
 from pyqenc.utils.ffmpeg_runner import FFmpegInput, FFmpegRequest, run_ffmpeg_async
 from pyqenc.utils.fs import remove_stale_tmp_files
 from pyqenc.utils.log_format import fmt_key_value_table, fmt_metric_value, fmt_size_mb
-from pyqenc.utils.visualization import QualityMeasurer
 from pyqenc.utils.yaml_utils import load_model, save_model
+lazy from pyqenc.utils.visualization import QualityMeasurer
 
 # ---------------------------------------------------------------------------
 # The standalone-measure sidecar (re-homed, Req 21)

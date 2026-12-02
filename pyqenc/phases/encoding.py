@@ -98,8 +98,8 @@ from pyqenc.utils.log_format import (
     fmt_key_value_table,
     fmt_metric_summary,
 )
-from pyqenc.utils.visualization import QualityMeasurer
 from pyqenc.utils.yaml_utils import load_model, save_model
+lazy from pyqenc.utils.visualization import QualityMeasurer
 
 if TYPE_CHECKING:
     from pyqenc.app_config import AppConfig

@@ -212,13 +212,9 @@ Investigation needed.
 
 ---
 
-## 76. Reevaluate Python 3.15.x (lazy imports) — needs thinking
+## 76. Free-threaded Python builds (PEP 779) — needs thinking
 
-2026-10-02, after migrating to 3.14.7: 3.15 ships lazy imports (deferred module import) — should significantly cut CLI startup time; worth a dedicated evaluation+migration pass in a few months. Also worth watching in the same pass: free-threaded builds (PEP 779, officially supported since 3.14) for CPU-bound Python sections.
-
-3.15 initial release is 2026-10-09. Adds lazy imports, changes default file encoding to UTF-8, maybe more (need to check).
-
-Pandas, numpy, opencv - all look already adapted to 3.15 with wheels built.
+2026-10-02; re-scoped 2026-12-02 (the lazy-imports half landed with the Python 3.15 migration, 0.41.0): free-threaded builds for CPU-bound Python sections (officially supported since 3.14) — worth an evaluation pass for the measure/limiter hot paths.
 
 ---
 
@@ -290,6 +286,8 @@ Effort shape (continuation of the 2026-09-30 cleanup lineage):
 - Build an inventory first: long functions across `pyqenc/` (simple AST/line count scan; `scc` sizing per cleanup conventions) — do not eyeball.
 - For each candidate: assess whether a CLEAN logic separation exists (per-item loaders vs aggregators, stages of a pipeline, decision vs mechanics). Candidates, not mandates — some long functions are honestly one thing and splitting them would only scatter their story.
 - Rule of thumb to validate: the split is right when each part's footprint (inputs → outputs) can be stated in one sentence.
+
+pyright complexity as a guidance where to check?
 
 ---
 

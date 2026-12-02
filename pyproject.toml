@@ -7,7 +7,7 @@ name = "pyqenc"
 dynamic = ["version"]
 description = "PYthon Quality-based video ENCoding pipeline with scene-based chunking and iterative CRF optimization."
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "alive-progress>=3.3.0",
     "matplotlib>=3.10.0",
@@ -52,7 +52,7 @@ test = [
 ]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 # House style uses long vertically-aligned signatures (up to ~205 chars);
 # E501 stays unselected — this value only feeds future formatter decisions.
 line-length = 120

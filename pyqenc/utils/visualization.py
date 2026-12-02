@@ -393,7 +393,7 @@ def create_unified_plot(
 
     if fps_val is not None and fps_val > 0:
         # Capture total_frames before converting index to seconds
-        total_frames_for_summary: int = int(max(idx.max() for idx in frame_index.values()) + frame_offset) + 1
+        total_frames_for_summary: int = int(max(idx.max() for idx in frame_index.values()) + frame_offset) + 1  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object; values are numeric
 
         # Convert x-axis to seconds so tick positions align with the quality plot.
         # frame_index values are frame numbers; divide by fps to get seconds.
@@ -401,8 +401,8 @@ def create_unified_plot(
             frame_index[mt] = frame_index[mt] / fps_val
         frame_offset = frame_offset / fps_val  # already seconds/fps, now pure seconds
 
-        max_seconds = max(idx.max() for idx in frame_index.values()) + frame_offset
-        min_seconds = min(idx.min() for idx in frame_index.values()) + frame_offset
+        max_seconds = max(idx.max() for idx in frame_index.values()) + frame_offset  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object
+        min_seconds = min(idx.min() for idx in frame_index.values()) + frame_offset  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object
         x_pad       = (max_seconds - min_seconds) * _X_PADDING_RATIO
         ax_main.set_xlim(min_seconds - x_pad, max_seconds + x_pad)
         ax_main.xaxis.set_major_locator(ticker.MaxNLocator(nbins=_X_MAJOR_TICKS))
@@ -421,8 +421,8 @@ def create_unified_plot(
         ax_main.xaxis.set_major_formatter(ticker.FuncFormatter(_dual_label_formatter))
         ax_main.tick_params(axis="x", labelsize=_FONT_AXIS_TICKS_X, pad=4)
     else:
-        max_frame = max(idx.max() for idx in frame_index.values()) + frame_offset
-        min_frame = min(idx.min() for idx in frame_index.values()) + frame_offset
+        max_frame = max(idx.max() for idx in frame_index.values()) + frame_offset  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object
+        min_frame = min(idx.min() for idx in frame_index.values()) + frame_offset  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object
         x_pad     = (max_frame - min_frame) * _X_PADDING_RATIO
         ax_main.set_xlim(min_frame - x_pad, max_frame + x_pad)
         ax_main.xaxis.set_major_locator(ticker.MaxNLocator(nbins=_X_MAJOR_TICKS, integer=True))
@@ -473,7 +473,7 @@ def create_unified_plot(
     _summary_boxes: list[tuple[str, dict]] = []
 
     total_frames   = total_frames_for_summary if fps_val is not None and fps_val > 0 \
-                     else int(max(idx.max() for idx in frame_index.values()) + 1)
+                     else int(max(idx.max() for idx in frame_index.values()) + 1)  # ty: ignore[invalid-argument-type] — pandas 3.1 stubs type Index.min/max() as object
     frames_checked = max(len(v) for v in scaled_values.values())
 
     _summary_boxes.append((

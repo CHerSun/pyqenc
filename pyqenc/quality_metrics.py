@@ -23,8 +23,8 @@ from typing import (
     cast,
 )
 
-import pandas as pd
 from pydantic import BeforeValidator, PlainSerializer
+lazy import pandas as pd
 
 # ---------------------------------------------------------------------------
 # Metric descriptor
@@ -227,7 +227,7 @@ def _load_vmaf_frames(path: Path) -> list[dict[str, object]]:
         TypeError:  The JSON structure has wrong types.
     """
     try:
-        with path.open("r") as fh:
+        with path.open("r", encoding="utf-8") as fh:
             vmaf_data = json.load(fh)
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid JSON in VMAF file {path}: {exc}") from exc
@@ -254,7 +254,7 @@ class _PsnrMetricInfo(MetricInfo):
             ValueError: No PSNR lines were found.
         """
         values: list[float] = []
-        with path.open("r") as fh:
+        with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 parsed = _parse_psnr_line(line)
                 if parsed is not None:
@@ -280,7 +280,7 @@ class _SsimMetricInfo(MetricInfo):
             ValueError: No SSIM lines were found.
         """
         values: list[float] = []
-        with path.open("r") as fh:
+        with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 parsed = _parse_ssim_line(line)
                 if parsed is not None:
