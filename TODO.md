@@ -110,6 +110,43 @@ Extra thoughts:
 - if all passing or all fail - round to increase step (outwards) - we need to find boundary fast.
 - step from passing and step from failure - they make different steps (pass often jumping back too far; like 18 - miss, 12 - pass, 17.5 jump). We need to review algorithm skew OR use both (this is for 2-points mode, where we have both boundaries and can calculate from both ends).
 
+### Research snapshot (2026-12-04) — the candidate to implement
+
+Measured against V3 on real per-chunk encodes (attempts to convergence, same chunks, same targets): x265 ultrafast on two test sources (243 chunks) under four target sets, NVENC (120 chunks), AV1 SVT-AV1 preset 4 (120 chunks), x265 slow on one source (108 chunks).
+
+Unchanged on purpose: the scorer (`_score_attempt`), acceptance deltas, early acceptance (score 0), the winner rule (smallest positive score, tie → lower quality; on exhaustion the best score), granularity, range, max step.
+
+**The rule.** Points on the granularity grid; "better edge" = the range end with the higher quality.
+
+1. Start at the codec default quality. After it, half of the leftover toward the edge the result points to (pass → worse, fail → better).
+2. A passing point with a fail above it: bracket [P, F]. Adjacent → done. Else step to the earliest per-target crossing: for each target that fails at F, the straight line through the target's signed distances at P and F crosses zero at `P + dP / (dP − dF) · (F − P)`; take the crossing nearest to P; none → the midpoint.
+3. All passing: walk toward the worse edge. One point → half of the leftover; two or more → each target's crossing extrapolated beyond the nearest point, take the nearest one; no usable crossing (flat or reversed) → the edge in one step. The worse edge passes → done.
+4. All failing: the same walk toward the better edge, but take the farthest crossing; flat → the edge.
+5. Better edge reached and failing: one back-step, the midpoint between the edge and its nearest tried point — only in 2-point mode: not when the best point is off the edge AND at least three points exist.
+6. 3-point mode (all failing, best point interior): parabola through the best point and its two neighbours; concave → its vertex when it lies inside and is not the best point itself; else the midpoint of the larger gap beside the best point. Both gaps single steps → done.
+7. Every proposal snaps to the grid, never repeats a tried point, stays in range and within one max step of the last point (no untried point there → the nearest untried one of the one-max-step window).
+
+**Accepted (measured):** codec-default start with the half-leftover first step; earliest-crossing chord; edge fallback; parabola 3-way; back-step by point count.
+
+**Rejected (measured):**
+
+- Start at CRF 12: the best fixed start whenever the boundary median sits near 12 (x265 ultrafast and AV1 under `high`: −0.37 and −0.30 attempts against the codec-default start), but −0.07 on `medium`, +0.38 on `low`, +0.99 on a single target, +0.15 on x265 slow (boundary median 17.5) — it follows the target set and the encoder, not the config.
+- Start at the profile's nominal CRF: never better than the codec default.
+- First step as a fixed fraction of the range (±3 … ±12): no stable winner across target sets.
+- Adaptive start (running median of the winners): drifts on restart, wastes cached attempts.
+- Chord biased toward the fail, quadratic and two-sided predictors: no gain (the bias drops landings within one step of the boundary from 88% to 70/40/32%).
+- One-point distance estimate from the acceptance deltas: good for a passing point (89% within two steps), overshoots for a failing one (median +2, p75 +8 steps).
+- Other back-step variants: identical on x265, ±1 attempt on NVENC.
+
+**Results, mean attempts per chunk (V3 → V4):**
+
+- x265 ultrafast: `high` 4.04 → 3.72, `medium` 4.11 → 3.66, `low` 3.92 → 3.66, single target 4.07 → 4.07 (equal on every chunk). Chunks worse than V3: 7, 2, 3 and 0 of 243.
+- NVENC: 4.92 → 3.90.
+- AV1 (SVT-AV1, preset 4, `high`): 4.08 → 3.81 (34/5/81 of 120); start at CRF 12: 3.51.
+- x265 slow (one source, `high`): 3.62 → 3.30 (31/1/76 of 108).
+- Same winners as V3 except early-acceptance placements (§177).
+- V3's pass-side jump (next to the old fail, far from the winner): 20% of its pass steps on x265 ultrafast, 28% on x265 slow; none in V4 on any encoder tested.
+
 ---
 
 ## 52. h264 codec private data differs between winning encoding attempts
@@ -1205,7 +1242,59 @@ also gated behind flags. Probably available from both merge phase and from expli
 
 ---
 
-## Last known = 175
+## 176. (HIGH) A dry run deletes `chunking.yaml` when the configured minimum scene length differs
+
+Found 2026-12-02 while preparing the QualitySearch V4 benchmark, on a scratch copy of a finished run directory (the original was untouched).
+
+**Reproduce:** a work directory holding a valid `chunking.yaml` with `min_scene_length` 24 (the runs of 2026-11-18 – 11-24), current config `chunking.min_scene_length: 15` (`pyqenc/default_config.yaml:16`), then any dry run — the CLI default without `--execute` (`pyqenc/cli.py:183`), or an api call with `dry_run=True`. Log: `Chunking minimum scene length changed (24→15 frames) — re-detecting boundaries`; afterwards `chunking.yaml` is gone from disk.
+
+**Cause:** `Phase.run()` executes `_invalidate()` unconditionally (`pyqenc/phase.py:533`) before the dry-run branch (`pyqenc/phase.py:552`), and `ChunkingPhase._invalidate()` unlinks the sidecar on the params-changed path with no dry-run guard (`pyqenc/phases/chunking.py:255`; the identity-mismatch unlink at `:246` is guarded by `--force`). `docs/architecture.md` documents that template order. The api contract promises the opposite: `dry_run: Report only — no files written.` (`pyqenc/api.py:227` and every public wrapper).
+
+**Consequence:** a preview run permanently discards the persisted boundaries; the next real run re-detects chunking and everything downstream invalidates, although the user asked for a report only.
+
+**Exposure elsewhere (not yet surveyed for dry-run safety):** `_invalidate()` hooks that touch disk — extraction (`shutil.rmtree(extracted_dir)`), merge (`rmtree(merged_dir)`, `unlink(merge.yaml)`, `mkdir`), probe (`unlink(probe.yaml)`), audio (`mkdir`). The confirmed case is the chunking one; the others need their guards checked.
+
+**Expected:** a dry run performs no invalidation side effects — it reports what WOULD be invalidated. Design question: make `_invalidate()` side-effect-free under `dry_run=True` (returning the intended effects so the preview still says "chunking: re-detection needed"), or split it into a plan step and an apply step.
+
+---
+
+## 177. Early acceptance stops one granularity step short of the boundary (0.07–0.4 % of the file)
+
+Found 2026-12-02 in the QualitySearch V4 benchmark: x265 ultrafast, CRF 6–30 step 0.5, the 11 standard targets, two sources — test1 complete (108 chunks) and a 135-chunk stratified sample of test2.
+
+**Mechanism:** a point is accepted as soon as every target passes and the least-proficit surplus is within its acceptance delta (`pyqenc/quality.py:348`). The search's predicted point lands inside that band and stops, although the next step toward the worse edge passes too and is smaller.
+
+**Evidence (x265, V4 search; V3 shows the same pattern):** every case is exactly one step below the boundary.
+
+| source | chunk | accepted | boundary | binding target | surplus at accepted | delta | size left on the table |
+|---|---|---|---|---|---|---|---|
+| test1 | 00꞉00꞉55․305-00꞉00꞉58․517 | 14.0 | 14.5 | ssim-median | 0.058 | 0.07 | 168 KiB, 16.6 % of the chunk |
+| test1 | 00꞉05꞉04․429-00꞉05꞉06․139 | 10.0 | 10.5 | vmaf-p10 | 0.036 | 0.15 | 159 KiB, 12.9 % |
+| test1 | 00꞉05꞉49․140-00꞉05꞉53․478 | 15.5 | 16.0 | vmaf-p10 | 0.089 | 0.15 | 20 KiB, 6.6 % |
+| test2 | 00꞉04꞉11․833-00꞉04꞉29․583 | 10.0 | 10.5 | vif-min | 0.241 | 0.25 | 2304 KiB, 8.1 % |
+| test2 | 01꞉19꞉51․542-01꞉20꞉12․208 | 14.0 | 14.5 | vmaf-p10 | 0.117 | 0.15 | 717 KiB, 8.4 % |
+| test2 | 01꞉27꞉22․500-01꞉27꞉29․750 | 11.0 | 11.5 | vif-min | 0.083 | 0.25 | 664 KiB, 7.3 % |
+| test2 | 00꞉50꞉08․500-00꞉50꞉11․917 | 14.5 | 15.0 | vif-median | 0.208 | 0.25 | 179 KiB, 10.7 % |
+| test2 | 00꞉04꞉10․333-00꞉04꞉11․833 | 9.0 | 9.5 | vif-min | 0.141 | 0.25 | 226 KiB, 10.0 % |
+| test2 | 01꞉00꞉05․042-01꞉00꞉06․667 | 9.0 | 9.5 | vmaf-p10 | 0.017 | 0.15 | 285 KiB, 5.7 % |
+| test2 | 00꞉00꞉36․667-00꞉00꞉42․500 | 16.0 | 16.5 | vmaf-p10 | 0.123 | 0.15 | 133 KiB, 8.0 % |
+| test2 | 01꞉17꞉53․417-01꞉17꞉55․042 | 18.0 | 18.5 | vif-min | 0.160 | 0.25 | 28 KiB, 5.7 % |
+
+Relative to the whole video: test1 0.34 MiB of 474 MiB (3 of 101 chunks) = **0.07 %**; test2 sample 4.4 MiB of 1159 MiB (8 of 115) = **0.38 %**. NVENC h265 (120 chunks): the boundary is higher in 26 cases, but adjacent CQ steps give bit-identical files except two chunks (0.64 MiB = 0.14 %), both three steps inside on vmaf-min in the non-linear low-CQ region.
+
+**Assessment against the deltas' intent:** the deltas are sized at about the median per-step change of each metric (`pyqenc/quality_metrics.py:393-448`; vmaf 0.15 "≈ p50 of the per-0.5-step change", "≤ 2×p25 keeps the worst-case accept inside two steps") — one step, not the half step remembered. With these deltas the band spans a full step on these chunks. Halving them would have let the search continue to the boundary in 7 of the 11 cases (surplus at the accepted point above half the delta): one extra attempt on about 6 % of chunks for about 0.3 % of the file.
+
+**Open:** whether to reduce the deltas, and to what — half, or a step-relative measure. The deltas belong to the metrics + scorer, not to the search, so this is deliberately outside the V4 rework; a sweep costs few encodes because the benchmark's measured points are reusable.
+
+---
+
+## 178. AV1 profile for crispness preservation
+
+A research/experiment on a short test for high profile targets reaching with av1 tuned profile. av1 often lacks on crispness side. Need to find a way to better preserve grain / edges.
+
+---
+
+## Last known = 178
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
