@@ -516,6 +516,8 @@ Audio processing is explicit and config-driven, defined by three pieces under `a
 
 Filter types are an **open registry** — a new type is one registered class with no edits to the config model or executor. A chain runs as a single combined ffmpeg `-af` invocation, split into extra passes only where a filter needs measurement first (`peaknorm`, `loudnorm`).
 
+The application pass closes with a **stream restore**: `AudioStreamInfo` keeps each track's sample rate and sample format from the probe, and after the last filter the executor appends the fragment `AudioStreamInfo.restore_fragment()` builds — `aresample=<rate>` for a chain naming its codec, `aformat=sample_fmts=<format>:sample_rates=<rate>` for the FLAC output. The rate therefore survives every chain whatever a filter moved (`loudnorm`'s dynamic fallback runs at 192 kHz); the sample format comes back behind the FLAC default, which would otherwise write the filters' float output as 24-bit. A chosen codec takes the format it negotiates. Measurement passes carry the chain alone; a chain without an emitting filter gets no restore.
+
 ### Recovery and invalidation
 
 Each chain's fully-resolved definition (inlined filter params + effective output format) is recorded in a per-run sidecar. On rerun, a changed chain is reprocessed, an unchanged chain with its output on disk is reused, and a removed chain's outputs are cleaned up (matched by exact chain name). Selection is recomputed every run and never persisted.

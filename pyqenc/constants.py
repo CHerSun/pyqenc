@@ -228,6 +228,14 @@ FFMPEG_MUXER_IMAGE2   = "image2"
 AF_CHAIN_SEPARATOR = ","
 """ffmpeg's audio-filter-chain separator; chain fragments are joined with it."""
 
+AFORMAT_STREAM_RESTORE = "aformat=sample_fmts={sample_format}:sample_rates={sample_rate}"
+"""``aformat`` fragment closing an audio chain's ``-af`` for the FLAC output: it hands the
+stream back the source track's sample format and sample rate, whatever the filters moved."""
+
+ARESAMPLE_STREAM_RESTORE = "aresample={sample_rate}"
+"""``aresample`` fragment closing an audio chain's ``-af`` for a chosen codec: it hands the
+stream back the source track's sample rate and leaves the sample format to the encoder."""
+
 FLAC_CODEC     = "flac"
 """Default audio codec when a chain declares no ``encode`` filter (lossless, bitrate-agnostic)."""
 FLAC_EXTENSION = "flac"

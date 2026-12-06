@@ -116,7 +116,7 @@ Need to check if full audio chain is converted to flt or only on downmix filter.
 - **Only `downmix` can exceed full scale** — the hypothesis above holds. Coherent full-scale channels through the guarded fold: `std` +6.74 dBFS, `boosted` +3.17, `lfe` -2.55 (its coefficients sum to 1.0, as does the 7.1→5.1 fold). `volume`/`loudnorm`/`dynaudnorm` are bounded by their own measured peak / true-peak / peak target.
 - Integer-native filters in this build that could over-range if ever added to the palette: `bass`, `treble`, `equalizer`, `aecho`, `amerge`, `join`.
 
-**Questions to think about:** is a chain-wide `flt` wanted as a forward guard (a head `aformat` in the executor, `DOWNMIX_FORMAT` deleted)? It has zero consumers today; the trigger is the first over-range-capable integer-native filter joining the palette (an EQ, say). `flt` vs `dblp`: float32 is exact for <=24-bit sources and its rounding (-144 dBFS) sits below the 24-bit LSB; only 32-bit-valid PCM would lose bits. The guard also does not protect a chain that ends over-range by design (`[to_stereo, aac]` with no normaliser gives AAC at +6.9 dBFS) — should the executor warn when the final chain output exceeds 0 dBFS? Found during this check: §190.
+**Questions to think about:** is a chain-wide `flt` wanted as a forward guard (a head `aformat` in the executor, `DOWNMIX_FORMAT` deleted)? It has zero consumers today; the trigger is the first over-range-capable integer-native filter joining the palette (an EQ, say). `flt` vs `dblp`: float32 is exact for <=24-bit sources and its rounding (-144 dBFS) sits below the 24-bit LSB; only 32-bit-valid PCM would lose bits. The guard also does not protect a chain that ends over-range by design (`[to_stereo, aac]` with no normaliser gives AAC at +6.9 dBFS) — should the executor warn when the final chain output exceeds 0 dBFS?
 
 ---
 
@@ -895,20 +895,6 @@ stale).
 
 ---
 
-## 160. loudnorm resamples output to 192 kHz — must preserve source rate
-
-ffmpeg's loudnorm filter in linear (two-pass) mode outputs 192 kHz audio regardless of the
-input rate. Per project norms, filters must not change sample rate / bit depth / channel
-count unless explicitly requested — loudnorm is the offender. The chain executor must add a
-post-filter resample back to the source rate (or otherwise pin it), so the processed audio
-keeps the original parameters. Discovered via the free-space work: the FLAC worst-case size
-bound deliberately ignores the 192 kHz intermediate (uses the source rate), because the
-resample itself is a bug to fix here, not behavior to account for.
-
-2026-12-06, measured on this machine's ffmpeg 9.1: the linear-mode apply pass outputs the source rate and equals a plain gain sample for sample (lag 0, residual -164 dBFS). The 192 kHz output appears when loudnorm cannot run linear — the gain would push the true peak past `TP` — and it falls back to dynamic mode: 5,760,000 samples for 30 s of 48 kHz. A tail `aresample=<source rate>` or `aformat=sample_rates=<rate>` restores the rate with the exact sample count. The output option `-ar` restores it too but breaks codecs with a fixed rate (`libopus`), so the pin belongs in `-af`, not next to the encoder arguments. The chain-tail restore sketched in §190 covers this and §190 together.
-
----
-
 ## 161. CLI subcommands lack proper description
 
 They currently hold all their arguments, but not explanation to human. Like, what is `video` for? or `extract`?
@@ -1308,25 +1294,6 @@ Found 2026-12-06 while reproducing 181.
 ## 188. The research benchmark harness breaks with the class rename
 
 2026-12-06: `oracle.py` in the research scratch folder (the location is in the untracked `.kiro/steering/environment.md`) imports `QualitySearchV3` from `pyqenc.quality` and swaps the search at `pyqenc.phases.encoding.QualitySearchV3`. After the quality-search rework neither name exists and V3 is no longer importable, so a further benchmark round needs the seam moved to `QualitySearch` and a V3 copy of the harness's own to compare against.
-
----
-
-## 190. A 16-bit FLAC source comes out as 24-bit FLAC through any processing chain — "bit depth is preserved" does not hold
-
-2026-12-06: the fidelity claim (`docs/audio-processing.md:7`, and the `PeakNormInstance` docstring "Preserves source sample rate and bit depth", `pyqenc/audio/filters.py`) is left to ffmpeg's negotiation. In ffmpeg 9.1 the link in front of the FLAC encoder is float for every processing chain — `volume` is float-only (auto-converted from s16/s32), `loudnorm`/`dynaudnorm` double-only, `downmix` is forced to `flt` (§64) — and the FLAC encoder maps a float input to `s32` → `bits_per_raw_sample=24`.
-
-Evidence (the project's `execute_chain`, chain `[peaknorm]`, no encode filter → FLAC default):
-- 16-bit FLAC stereo source → output `bits_per_raw_sample=24`. A 24-bit source stays 24.
-- Direct ffmpeg on the same source: untouched stays 16-bit (235,869 bytes); `aformat=sample_fmts=flt` alone → 24-bit (424,055 bytes); `volume=-3dB` → 24-bit (675,145 bytes).
-
-**Questions to think about:** pin the FLAC depth to the source bit depth (`AudioStreamInfo` carries no bit depth today), or accept float→24-bit and amend the claim? A float step genuinely holds more than 16 bits after a gain, so 24-bit is lossless for the processed signal — the cost is size and a property change nobody asked for. A chain-wide `flt` (§64) would not make this worse: the depth is decided by the encoder-side link, which is already float.
-
-2026-12-06, options measured:
-- Cost of leaving it: a real stereo track as 16-bit FLAC (28.05 MB) through `volume=-3dB` comes out at 63.47 MB as 24-bit (x2.26); untouched it stays 16-bit. ALAC behaves the same.
-- A pin works: `-sample_fmt s16` (ALAC: `s16p`) as an output option, or a tail `aformat=sample_fmts=s16` — 16-bit output at 26.59 MB (x0.95), round-to-nearest (max 0.5 LSB, no bias). `-bits_per_raw_sample 16` is accepted but silently ignored by the flac encoder. A pin the codec does not take fails loud (`aac`: "Specified sample format s16 is not supported"), so it must be keyed on the target codec.
-- The depth is already in the probe JSON: `bits_per_raw_sample` (FLAC, ALAC, TrueHD, 24/32-bit PCM), else `bits_per_sample` (16-bit PCM); absent for lossy codecs. 24-bit sources need no pin — `s32` is already the encoder's pick.
-
-2026-12-06, one restore at the chain tail would cover this and §160 together: keep the source stream's rate and depth on `AudioStreamInfo` (today `_base_ffprobe_fields` plus `layout` drop both, though the probe JSON carries them), then after the last filter append `aresample=<source rate>` to `-af` and pass `-sample_fmt s16` (`s16p` for ALAC) when the target is FLAC/ALAC and the source is 16-bit. Measured on a 44.1 kHz 16-bit source: both pins together give 44.1 kHz, 16-bit FLAC. The rate pin must be a filter — as an output option it breaks fixed-rate codecs; the depth pin must be an encoder argument — as a tail `aformat` it quantizes to 16-bit in front of a lossy encoder. Nothing else in the palette disturbs a stream parameter: `downmix` alone changes the layout (FLAC keeps `5.1(side)`; AAC and ALAC report plain `5.1` by codec design), and every filter preserves the sample count and the start.
 
 ---
 

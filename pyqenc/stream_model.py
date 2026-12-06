@@ -53,6 +53,8 @@ from pydantic import (
 
 from pyqenc.audio.layout import ChannelLayout
 from pyqenc.constants import (
+    AFORMAT_STREAM_RESTORE,
+    ARESAMPLE_STREAM_RESTORE,
     CHAIN_FILENAME_SUFFIX,
     CHUNK_NAME_PATTERN,
     FFMPEG_SELECTOR_PREFIX,
@@ -375,13 +377,19 @@ class AudioStreamInfo(StreamInfo):
     Attributes:
         layout: The track's channel layout (faithful source token plus its
                 canonical form and channel count).
+        sample_rate: The track's sample rate in Hz, or ``None`` when the
+                source does not declare one.
+        sample_format: The ffmpeg sample format the track decodes to (e.g.
+                ``fltp``, ``s16``, ``s32``), or ``None`` when unknown.
         extracted_path: Path of the materialized audio file (relative to
                 the work dir on disk), or ``None`` — a fact set only by
                 materialization runs (the `extract` command; the stream
                 lands inside an `.mka` container).
     """
 
-    layout: ChannelLayout | None = None
+    layout:        ChannelLayout | None = None
+    sample_rate:   int | None = None
+    sample_format: str | None = None
     extracted_path: LongPathYaml | None = None
 
     @classmethod
@@ -396,7 +404,35 @@ class AudioStreamInfo(StreamInfo):
             layout = ChannelLayout.parse(channel_layout)
         elif channels := raw.get("channels"):
             layout = ChannelLayout.parse(f"{channels}.0")
-        return cls(**StreamInfo._base_ffprobe_fields(raw), layout=layout)
+        sample_rate = cls._float_or_none(raw.get("sample_rate"))
+        return cls(
+            **StreamInfo._base_ffprobe_fields(raw),
+            layout        = layout,
+            sample_rate   = int(sample_rate) if sample_rate is not None else None,
+            sample_format = raw.get("sample_fmt"),
+        )
+
+    def restore_fragment(self, *, with_format: bool) -> str | None:
+        """The ffmpeg filter fragment that gives a stream back this track's sample
+        rate — and, with ``with_format``, its sample format too.
+
+        It closes a chain's filter list: a filter may move the stream while it
+        works (loudnorm's dynamic mode runs at 192 kHz, every filter step runs
+        in float), and the encoder that follows takes the format it needs.
+
+        Args:
+            with_format: Whether the track's sample format is restored too, so a
+                lossless output keeps the source's bit depth.
+
+        Returns:
+            The fragment, or ``None`` when the track's sample rate is unknown;
+            an unknown sample format yields the rate alone.
+        """
+        if self.sample_rate is None:
+            return None
+        if with_format and self.sample_format is not None:
+            return AFORMAT_STREAM_RESTORE.format(sample_format=self.sample_format, sample_rate=self.sample_rate)
+        return ARESAMPLE_STREAM_RESTORE.format(sample_rate=self.sample_rate)
 
 
 class SubtitleStreamInfo(StreamInfo):

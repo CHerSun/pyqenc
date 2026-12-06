@@ -11,6 +11,8 @@ from decimal import Decimal
 from fractions import Fraction
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 from yaml import safe_dump, safe_load
 
@@ -127,6 +129,62 @@ class TestStaticConcretization:
         assert loaded == stream
         assert loaded.info.layout is not None
         assert loaded.info.layout.normalized == "5.1"
+
+
+class TestAudioStreamFacts:
+    """The audio info slice keeps the track's own format facts and voices them as the restore fragment."""
+
+    def test_ffprobe_facts_survive_a_round_trip(self) -> None:
+        # Bug: dropping the track's sample rate and sample format at the probe
+        # left a chain unable to hand the stream back the format it entered with.
+        info = AudioStreamInfo.from_ffprobe({
+            "index": 2, "codec_name": "flac", "sample_rate": "48000", "sample_fmt": "s16",
+            "channel_layout": "5.1(side)",
+        })
+        assert info.sample_rate == 48000
+        assert info.sample_format == "s16"
+        assert info.layout is not None
+        assert info.layout.normalized == "5.1"
+        assert AudioStreamInfo.model_validate(info.model_dump(exclude_none=True)) == info
+
+    def test_restore_fragment_is_the_tracks_format_and_rate(self) -> None:
+        info = AudioStreamInfo(track_id=1, sample_rate=44100, sample_format="fltp")
+        assert info.restore_fragment(with_format=True) == "aformat=sample_fmts=fltp:sample_rates=44100"
+
+    def test_restore_fragment_is_the_rate_alone_without_the_format(self) -> None:
+        # Bug: a format restore in front of a chosen codec quantised the signal
+        # to the source's depth before the encoder heard it.
+        info = AudioStreamInfo(track_id=1, sample_rate=44100, sample_format="s16")
+        assert info.restore_fragment(with_format=False) == "aresample=44100"
+
+    def test_unknown_rate_has_no_restore_fragment(self) -> None:
+        # Bug: a source declaring no sample rate must not yield a fragment
+        # naming it — the chain then runs without the restore.
+        assert AudioStreamInfo.from_ffprobe({"index": 1, "codec_name": "ac3"}).restore_fragment(with_format=True) is None
+        assert AudioStreamInfo(track_id=1, sample_format="s16").restore_fragment(with_format=True) is None
+
+    def test_unknown_format_restores_the_rate_alone(self) -> None:
+        # A track whose depth ffprobe did not report still gets its rate back.
+        assert AudioStreamInfo(track_id=1, sample_rate=48000).restore_fragment(with_format=True) == "aresample=48000"
+
+    @given(
+        sample_format=st.sampled_from(["fltp", "flt", "s16", "s16p", "s32", "s32p", "u8", "dblp"]),
+        sample_rate=st.integers(min_value=1, max_value=768_000),
+        with_format=st.booleans(),
+    )
+    def test_properties_restore_fragment_names_exactly_the_known_facts(
+        self, sample_format: str, sample_rate: int, with_format: bool,
+    ) -> None:
+        """Property: whatever the track's format and rate, the fragment names exactly
+        the facts asked for in ffmpeg's syntax — both with the format, the rate alone
+        without it."""
+        info = AudioStreamInfo(track_id=1, sample_rate=sample_rate, sample_format=sample_format)
+        expected = (
+            f"aformat=sample_fmts={sample_format}:sample_rates={sample_rate}"
+            if with_format
+            else f"aresample={sample_rate}"
+        )
+        assert info.restore_fragment(with_format=with_format) == expected
 
 
 # ---------------------------------------------------------------------------
