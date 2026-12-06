@@ -129,7 +129,7 @@ audio:
 
   filters:                        # palette — dict-merge across config layers (a later layer may add or tune one filter)
     # --- normalisation ---------------------------------------------------
-    peaknorm:                     # two-pass peak normalisation: measure peak (volumedetect), then apply a gain
+    peaknorm:                     # two-pass peak normalisation: measure the track's peak (astats), then apply a gain
       type: peaknorm
       target_dbfs: -1.0           # shift the measured peak to this dBFS (0 = full scale); -1.0 leaves 1 dB headroom
     # loudnorm presets — industry-standard loudness targets (two-pass EBU R128

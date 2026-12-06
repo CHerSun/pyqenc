@@ -16,15 +16,22 @@ Bugs guarded:
 - Wrong output extension (FLAC default / last-encode-wins).
 - A downmix no-op producing a stray/doubled comma in ``-af``.
 - An all-empty chain still emitting ``-af``.
+- The stream left in whatever rate or format its filters produced (the restore
+  closes the application pass: rate alone behind a named codec, rate and format
+  behind the FLAC default).
 - Filter-type logic leaking into the loop (K+1 invocation counts must follow
   purely from the resolve/FilterStep contract across the real two-pass types).
 """
 # CHerSun 2026
 
+import asyncio
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from pyqenc.app_config import ChainSpec
 from pyqenc.audio.chain import (
@@ -45,7 +52,7 @@ from pyqenc.audio.filters import (
 )
 from pyqenc.audio.layout import ChannelLayout
 from pyqenc.constants import FFMPEG_ARG_AF
-from pyqenc.stream_model import AudioStream
+from pyqenc.stream_model import AudioStream, AudioStreamInfo, File
 from pyqenc.utils.ffmpeg_runner import (
     _PROGRESS_FLAGS,
     FFmpegRequest,
@@ -59,7 +66,9 @@ _51     = ChannelLayout.parse("5.1")
 
 # Canned stderr that the built-in two-pass filters can scrape, so a chain that
 # includes real peaknorm/loudnorm resolves to its final fragment on pass 2.
-_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Peak level dB: -6.0"]
+_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Overall", "[Parsed_astats_0 @ 0x55e] Peak level dB: -6.0"]
+# The report of digital silence: no finite peak, so peaknorm applies no filter.
+_SILENT_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Overall", "[Parsed_astats_0 @ 0x55e] Peak level dB: -inf"]
 _LOUDNORM_STDERR = [
     '[Parsed_loudnorm] {',
     '  "input_i" : "-18.0",',
@@ -155,6 +164,22 @@ def source_stereo(tmp_path) -> AudioStream:
 
 
 @pytest.fixture
+def source_16_44(tmp_path) -> AudioStream:
+    """A stereo source stream that declares its stream facts: 16-bit, 44.1 kHz."""
+    from pyqenc.audio.layout import ChannelLayout
+    from pyqenc.stream_model import AudioStream, AudioStreamInfo, File
+
+    return AudioStream(
+        file = File(path=tmp_path / "movie.mkv"),
+        info = AudioStreamInfo(
+            track_id=1, codec_name="flac", language="eng",
+            layout=ChannelLayout.parse("stereo"),
+            sample_rate=44100, sample_format="s16",
+        ),
+    )
+
+
+@pytest.fixture
 def out_dir(tmp_path) -> Path:
     """The dedicated audio output directory the executor writes into."""
     return LongPath(tmp_path) / "audio"
@@ -237,8 +262,8 @@ class TestMeasurementAfIncludesFrozenFragments:
         """A finished filter's measurement must not drive the next filter.
 
         loudnorm's pass-1 ``resolve`` gets ``last_output=None`` (fresh), not
-        peaknorm's volumedetect result. If the executor leaked ``last_output``,
-        loudnorm would wrongly try to scrape volumedetect stderr as its JSON and
+        peaknorm's astats result. If the executor leaked ``last_output``,
+        loudnorm would wrongly try to scrape astats stderr as its JSON and
         the loudnorm analysis pass would never be issued — we would see only 2
         calls, and the loudnorm measurement pass (call 1) would be missing its
         ``print_format=json`` analysis fragment.
@@ -365,6 +390,23 @@ class TestAfJoining:
         assert "-af" not in spy.argv_of(0)
 
     @pytest.mark.asyncio
+    async def test_silent_peaknorm_omits_af(self, source: AudioStream, out_dir: Path) -> None:
+        """A peaknorm that found no finite peak (digital silence) leaves no ``-af``.
+
+        Bug: a silent track must pass through untouched; a leftover empty
+        fragment would emit ``-af ""`` or a bare comma, which ffmpeg rejects.
+        """
+        palette = {"peak": PeakNormInstance(target_dbfs=-1.0)}
+        resolved = _resolved("peak", palette, ["peak"])
+        spy = _SpyRunner(stderr_per_call=[_SILENT_ASTATS_STDERR])
+
+        await execute_chain(resolved, source, out_dir, runner=spy)
+
+        assert len(spy.calls) == 2                 # measure, then apply
+        assert spy.af_of(0) == "astats"
+        assert "-af" not in spy.argv_of(1)
+
+    @pytest.mark.asyncio
     async def test_downmix_active_then_dyn_joined_with_single_comma(self, source_51: AudioStream, out_dir: Path) -> None:
         """An active downmix (5.1→2.0) then dynaudnorm join with exactly one comma."""
         palette = {
@@ -380,6 +422,113 @@ class TestAfJoining:
         assert af.startswith("aformat=sample_fmts=flt,pan=stereo|")
         assert af.count(",dynaudnorm=") == 1
         assert ",," not in af
+
+
+class TestStreamRestore:
+    """The application pass closes with the source track's sample rate — and its sample format behind the FLAC output."""
+
+    _RESTORE = "aformat=sample_fmts=s16:sample_rates=44100"
+    _RATE_RESTORE = "aresample=44100"
+
+    @pytest.mark.asyncio
+    async def test_restore_fragment_closes_the_application_pass(self, source_16_44: AudioStream, out_dir: Path) -> None:
+        """The last filter is followed by the stream restore; a measurement pass carries the chain alone.
+
+        Bug: a chain left the stream in whatever format its filters produced —
+        loudnorm's dynamic mode at 192 kHz, a 16-bit track widened to 24-bit by
+        the float steps.
+        """
+        palette = {"peak": PeakNormInstance(target_dbfs=-1.0), "dyn": DynAudNormInstance(maxgain=3.0)}
+        resolved = _resolved("norm2", palette, ["peak", "dyn"])
+        spy = _SpyRunner(stderr_per_call=[_ASTATS_STDERR])
+
+        await execute_chain(resolved, source_16_44, out_dir, runner=spy)
+
+        assert len(spy.calls) == 2
+        assert spy.af_of(0) == "astats"                               # the measurement pass: the chain alone
+        assert spy.af_of(1) == f"volume=5.0000dB,dynaudnorm=maxgain=3.0,{self._RESTORE}"
+
+    @pytest.mark.asyncio
+    async def test_a_named_codec_gets_the_rate_alone(self, source_16_44: AudioStream, out_dir: Path) -> None:
+        """A chain naming its codec ends with the bare rate restore.
+
+        Bug: the format restore in front of a lossy encoder quantised the signal
+        to the source's depth — a different encode of the same chain.
+        """
+        palette = {
+            "peak": PeakNormInstance(target_dbfs=-1.0),
+            "aac":  EncodeInstance(codec="aac", bitrate_per_channel="64k", extension="m4a"),
+        }
+        spy = _SpyRunner(stderr_per_call=[_ASTATS_STDERR])
+
+        await execute_chain(_resolved("peak_aac", palette, ["peak", "aac"]), source_16_44, out_dir, runner=spy)
+
+        assert len(spy.calls) == 2
+        assert spy.af_of(1) == f"volume=5.0000dB,{self._RATE_RESTORE}"
+
+    @pytest.mark.asyncio
+    async def test_no_restore_without_filters(self, source_16_44: AudioStream, out_dir: Path) -> None:
+        """A chain whose filters all turned out no-ops touched nothing: no ``-af`` at all.
+
+        Bug: a no-op restore would put an ``-af`` on every plain transcode.
+        """
+        palette = {
+            "down": DownmixInstance(to="2.0"),                          # stereo source: no-op
+            "aac":  EncodeInstance(codec="aac", bitrate_per_channel="64k", extension="m4a"),
+        }
+        spy = _SpyRunner()
+
+        await execute_chain(_resolved("enc_only", palette, ["down", "aac"]), source_16_44, out_dir, runner=spy)
+
+        assert len(spy.calls) == 1
+        assert "-af" not in spy.argv_of(0)
+
+    @pytest.mark.asyncio
+    async def test_no_restore_when_the_stream_facts_are_unknown(self, source_stereo: AudioStream, out_dir: Path) -> None:
+        """A source declaring no sample rate gets the chain as it is.
+
+        Bug: a restore fragment naming an unknown rate would break ffmpeg.
+        """
+        palette = {"dyn": DynAudNormInstance(maxgain=3.0)}
+        spy = _SpyRunner()
+
+        await execute_chain(_resolved("dyn", palette, ["dyn"]), source_stereo, out_dir, runner=spy)
+
+        assert spy.af_of(0) == "dynaudnorm=maxgain=3.0"
+
+    @given(order=st.lists(st.sampled_from(["peak", "dyn", "down", "aac"]), min_size=1, max_size=4, unique=True))
+    def test_properties_restore_closes_exactly_the_application_pass(self, order: list[str]) -> None:
+        """Property: whatever the chain's filters and their order, the restore ends
+        the application pass exactly once — the rate alone behind a named codec,
+        rate and format behind the FLAC default — never a measurement pass, and
+        only when a filter actually ran."""
+        palette = {
+            "peak": PeakNormInstance(target_dbfs=-1.0),
+            "dyn":  DynAudNormInstance(maxgain=3.0),
+            "down": DownmixInstance(to="2.0"),                          # stereo source: no-op
+            "aac":  EncodeInstance(codec="aac", bitrate_per_channel="64k", extension="m4a"),
+        }
+        resolved = _resolved("any", palette, order)
+        spy = _SpyRunner(stderr_per_call=[_ASTATS_STDERR] * len(order))
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = AudioStream(
+                file = File(path=Path(tmp) / "movie.mkv"),
+                info = AudioStreamInfo(
+                    track_id=1, codec_name="flac", layout=ChannelLayout.parse("stereo"),
+                    sample_rate=44100, sample_format="s16",
+                ),
+            )
+            asyncio.run(execute_chain(resolved, stream, Path(tmp) / "audio", runner=spy))
+
+        expected, other = (self._RATE_RESTORE, self._RESTORE) if "aac" in order else (self._RESTORE, self._RATE_RESTORE)
+        afs = [spy.af_of(i) or "" for i in range(len(spy.calls))]
+        assert all(other not in af for af in afs)                    # one restore per chain, never both
+        assert all(expected not in af for af in afs[:-1])            # never on a measurement pass
+        if "peak" in order or "dyn" in order:
+            assert afs[-1].endswith(expected)
+            assert afs[-1].count(expected) == 1
+        else:
+            assert afs[-1] == ""
 
 
 class TestResolveChain:
@@ -480,7 +629,7 @@ class TestChainCommandGolden:
     async def test_measurement_pass_golden_argv(self, source: AudioStream, out_dir: Path) -> None:
         palette = {"peak": PeakNormInstance(target_dbfs=-1.0)}
         resolved = _resolved("peak", palette, ["peak"])
-        spy = _SpyRunner(stderr_per_call=[["[Parsed_astats_0 @ 0x1] Peak level dB: -6.0"]])
+        spy = _SpyRunner(stderr_per_call=[["[Parsed_astats_0 @ 0x1] Overall", "[Parsed_astats_0 @ 0x1] Peak level dB: -6.0"]])
 
         await execute_chain(resolved, source, out_dir, runner=spy)
 

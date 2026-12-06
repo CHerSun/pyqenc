@@ -243,10 +243,9 @@ def estimate_output_bytes(resolved: ResolvedChain, stream: AudioStream) -> int:
     FLAC (the no-``encode`` default): the PCM worst case. xiph documents
     FLAC as uncontrollable in bitrate — from around 100% of the input PCM
     rate (noise) down to almost 0 (silence) — so the bound is the decoded
-    PCM size: the studio-standard 48 kHz rate (guaranteed unchanged by the
-    project's no-resample norm; loudnorm's 192 kHz slip is a bug, TODO
-    §160, deliberately not fed into bounds) times 4 bytes per sample, the
-    widest depth ffmpeg's flac encoder takes.
+    PCM size: the studio-standard 48 kHz rate (a chain hands the stream back
+    at its source rate) times 4 bytes per sample, the widest depth ffmpeg's
+    flac encoder takes.
 
     A track without a container duration (rare tag-less streams) or an
     unparsable bitrate returns ``0`` — the caller degrades to a plain
@@ -403,6 +402,13 @@ async def execute_chain(
     clears ``last_output``. With K measuring filters the loop issues
     exactly K measurement passes + 1 final application pass.
 
+    The application pass closes with the stream restore — after the last filter
+    the track's sample rate comes back, and for the FLAC output its sample
+    format too (:meth:`~pyqenc.stream_model.AudioStreamInfo.restore_fragment`),
+    so the stream leaves the chain as it entered it. A chosen codec takes the
+    format it negotiates. A chain without filters gets no restore and keeps its
+    plain command.
+
     Args:
         resolved:   The resolved chain (inlined filters + effective ``encode``).
         stream:     The source audio stream — read from the source file through
@@ -446,6 +452,15 @@ async def execute_chain(
             af_parts    = trial                             # freeze fragment
             layout      = step.out_layout
             runnable.popleft()
+
+    # The stream leaves the chain as it entered it: its sample rate comes back
+    # after the last filter, whatever the filters moved (loudnorm's dynamic mode
+    # runs at 192 kHz), and the FLAC output also keeps the source's sample format
+    # (the filter steps run in float). A chain without filters touched nothing and
+    # keeps its plain command. A chosen codec takes the format it negotiates.
+    restore = stream.info.restore_fragment(with_format=output_format.codec == FLAC_CODEC)
+    if af_parts and restore is not None:
+        af_parts.append(restore)
 
     af      = AF_CHAIN_SEPARATOR.join(af_parts)
     output  = chain_output_path(stream, resolved.name, output_format.extension, output_dir)

@@ -32,7 +32,7 @@
 
 One of my key mottos is - one source of truth. For config - that's default_config.yaml, which must provide all needed values.
 
-```
+```python
     def __init__(
         self,
         quality_evaluator: QualityEvaluator,
@@ -73,7 +73,7 @@ stdout warnings — the actual cause never surfaces in the log.
 
 Should be implemented already. Task to ensure that everywhere.
 
-We are targetting MKV source and output as the key targets. Other outputs are not supported. Other inputs - well, we should try to use them.
+We are targeting MKV source and output as the key targets. Other outputs are not supported. Other inputs - well, we should try to use them.
 So the policy is - we should use mkvextract first where possible. But have a fallback in-place if that fails. Prefer try-except flow semantics (i.e. if we failed to get fps - that's a failure -> try next variant).
 
 Other acceptable tools: ffprobe, ffmpeg. Maybe something else.
@@ -104,11 +104,19 @@ Ideally, internal things shouldn't log anything but debug messages and propagate
 
 ---
 
----
-
 ## 64. (fast) Audio chain as flt ffmpeg audio format
 
 Need to check if full audio chain is converted to flt or only on downmix filter. Probably always using flt is better for precision. But only downmix using custom weights should be capable of producing clipping?
+
+2026-12-06 check (measured on this machine's ffmpeg 9.1 — synthetic 5.1 signals with coherent full-scale channels, plus the sample tracks; scratch outside the repo):
+
+- **Status:** only `downmix` forces float — `DownmixInstance.resolve` prepends `aformat=sample_fmts=flt` (`DOWNMIX_FORMAT`, `pyqenc/audio/matrices.py:89`) to its `pan` fragment. Nothing else does; every other link is negotiated between decoder, filters and encoder. There is no global default.
+- **The guard is load-bearing, and not only against clipping.** Without it an integer source (16/24-bit FLAC, PCM, TrueHD, ALAC) negotiates zero conversions and `pan` runs in integer: 24-bit hard-clips, 16-bit past ~2x full scale wraps between the rails (25 % of the test samples). The measure pass then reads a false 0 dBFS while the apply pass (float link toward AAC) carries the true +6.74 dBFS. The config's example `[to_stereo, peaknorm, aac]` on a 16-bit FLAC source: AAC at +1.83 dBFS with the guard patched out (in-process), -0.90 dBFS with it.
+- **Everything else is already float.** Decoders: every lossy codec probed emits `fltp` (AAC, AC-3, E-AC-3, DTS, Opus, MP3, Vorbis); all 14 sample tracks are float. In ffmpeg 9.1 `volume` is float-only and `loudnorm`/`dynaudnorm` double-only (auto-converted); `astats` runs natively but only measures. A chain-wide `flt` would not change a single sample for the current palette.
+- **Only `downmix` can exceed full scale** — the hypothesis above holds. Coherent full-scale channels through the guarded fold: `std` +6.74 dBFS, `boosted` +3.17, `lfe` -2.55 (its coefficients sum to 1.0, as does the 7.1→5.1 fold). `volume`/`loudnorm`/`dynaudnorm` are bounded by their own measured peak / true-peak / peak target.
+- Integer-native filters in this build that could over-range if ever added to the palette: `bass`, `treble`, `equalizer`, `aecho`, `amerge`, `join`.
+
+**Questions to think about:** is a chain-wide `flt` wanted as a forward guard (a head `aformat` in the executor, `DOWNMIX_FORMAT` deleted)? It has zero consumers today; the trigger is the first over-range-capable integer-native filter joining the palette (an EQ, say). `flt` vs `dblp`: float32 is exact for <=24-bit sources and its rounding (-144 dBFS) sits below the 24-bit LSB; only 32-bit-valid PCM would lose bits. The guard also does not protect a chain that ends over-range by design (`[to_stereo, aac]` with no normaliser gives AAC at +6.9 dBFS) — should the executor warn when the final chain output exceeds 0 dBFS?
 
 ---
 
@@ -126,13 +134,20 @@ Deferred as costly/structural:
 
 ---
 
-## 67. The very first frame often gets very different measured quality from the rest of the video
+## 67. (research) The very first frame often gets very different measured quality from the rest of the video
 
 I'm not sure what happens there. But many graphs look to start at nearly the same measured quality point at the first frame, as if it was fixed & controlled
 by other means then the other video. I'm not sure if it is i-frame controls, or maybe measuring specifics, but ideally we need a way to affect that
 or at least better understand it. It often affects min or max statistics, making them not very reliable.
 
 Investigation needed.
+
+Normally only vmaf is affected and vmaf-min in particular. We've added ignore of the very first vmaf reading per source (per chunk). But this ignore now affect final readings of vmaf-min in merged video (if we ignore there only the first frame - per source behavior). Need to better understand the problem. Possible variants are:
+
+- understand how to control this first frame vmaf reading and how to treat it
+- allow vmaf-min to be a soft target
+- target vmaf-p10 instead
+- ignore chunk breaks for vmaf in merged too (multiple readings).
 
 ---
 
@@ -880,18 +895,6 @@ stale).
 
 ---
 
-## 160. loudnorm resamples output to 192 kHz — must preserve source rate
-
-ffmpeg's loudnorm filter in linear (two-pass) mode outputs 192 kHz audio regardless of the
-input rate. Per project norms, filters must not change sample rate / bit depth / channel
-count unless explicitly requested — loudnorm is the offender. The chain executor must add a
-post-filter resample back to the source rate (or otherwise pin it), so the processed audio
-keeps the original parameters. Discovered via the free-space work: the FLAC worst-case size
-bound deliberately ignores the 192 kHz intermediate (uses the source rate), because the
-resample itself is a bug to fix here, not behavior to account for.
-
----
-
 ## 161. CLI subcommands lack proper description
 
 They currently hold all their arguments, but not explanation to human. Like, what is `video` for? or `extract`?
@@ -1011,7 +1014,7 @@ Review still owed (user, 2026-12-01): the splitter as a whole, against the point
 
 For scale — measured on the 92-min source (under machine load): 8.9 s total, the descent ~4.5 s of it (1,677 chunks; 2.0M frame slots sliced + sorted = 15.4x the trace, while 866 frames = 0.65% could ever win) against an hour of decode.
 
-2026-11-25 extra thoughts: 
+2026-11-25 extra thoughts:
 - our moving average looks to be incorrect with still opaque value (diff) for significance. What if we do a new curve of (central_frame - sum(6 neighbors)/6) and apply same hampel to it already? Looks more statistically rational? Hampel on the Laplacian Residual.
 - another alternative to consider - Local Linear Detrending + MAD (fit the line locally, excluding the frame being measured; measure MAD from residual from this fitted line).
 
@@ -1128,8 +1131,8 @@ Basically, like an ECG - a long line of readings, scrolled horizontally.
 
 Also, this means putting into prod:
 
-- a table (frame number, timestamp, raw inputs (content val and all measured things), calculated ratios, break points (bool yes/no)) 
-- a video graphing (todo 172). 
+- a table (frame number, timestamp, raw inputs (content val and all measured things), calculated ratios, break points (bool yes/no))
+- a video graphing (todo 172).
 
 also gated behind flags. Probably available from both merge phase and from explicit `measure` intent.
 
@@ -1294,7 +1297,7 @@ Found 2026-12-06 while reproducing 181.
 
 ---
 
-## Last known = 188
+## Last known = 191
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
