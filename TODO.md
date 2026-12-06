@@ -52,103 +52,6 @@ Need to check footprints and adjust accordingly for explicitly required values (
 
 ---
 
----
-
-## 51. (HIGH) QualitySearchV3 is outright broken
-
-One of examples - it gets the same values on CRF 12.0 and 11.5 and starts treading back upwards, even though the direction wasn't exhausted and no passing (opposite result) was achieved.
-
-```
-2026-09-28 17:40 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #1: ✘ miss with CRF 18.0 (psnr_min=16.6  psnr_median=44.4  ssim_min=60.2  ssim_median=98.4  vmaf_min=0.0✘ vmaf_median=93.6  vif_min=4.9  vif_median=92.2)
-2026-09-28 17:42 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #2: ✘ miss with CRF 12.0 (psnr_min=16.6  psnr_median=48.8  ssim_min=59.9  ssim_median=99.2  vmaf_min=0.0✘ vmaf_median=96.1  vif_min=4.9  vif_median=96.2)
-2026-09-28 17:44 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #3: ✘ miss with CRF 11.5 (psnr_min=16.6  psnr_median=48.8  ssim_min=59.9  ssim_median=99.2  vmaf_min=0.0✘ vmaf_median=96.1  vif_min=4.9  vif_median=96.2)
-2026-09-28 17:46 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #4: ✘ miss with CRF 15.0 (psnr_min=16.6  psnr_median=46.7  ssim_min=60.0  ssim_median=98.9  vmaf_min=0.0✘ vmaf_median=95.2  vif_min=4.9  vif_median=94.5)
-2026-09-28 17:49 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #5: ✘ miss with CRF 13.5 (psnr_min=16.6  psnr_median=47.2  ssim_min=60.0  ssim_median=99.0  vmaf_min=0.0✘ vmaf_median=95.4  vif_min=4.9  vif_median=94.9)
-2026-09-28 17:51 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #6: ✘ miss with CRF 13.0 (psnr_min=16.6  psnr_median=48.1  ssim_min=60.0  ssim_median=99.1  vmaf_min=0.0✘ vmaf_median=95.8  vif_min=4.9  vif_median=95.6)
-2026-09-28 17:54 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #7: ✘ miss with CRF 12.5 (psnr_min=16.6  psnr_median=48.1  ssim_min=60.0  ssim_median=99.1  vmaf_min=0.0✘ vmaf_median=95.8  vif_min=4.9  vif_median=95.6)
-```
-
-We need to rework this again and make a v4:
-
-- We need to merge V2 and V3 ideas
-- Basic idea is the same as it was in V2 - by default we work in 2-point mode, reducing the window range for quality, until we converge - either left or right side. And at some point we go for 3-way attempt to find sweet spot - question is when.
-- Idea from V3 with allowing extrapolation outside the range - holds, but we probably need to add a min step - half of leftover range to that side. Min - and extrapolation - are for the same reason, to make initial steps larger, until we find a breaking point or exhaust search range.
-- Idea from V3 that if we reached boundary without success and need to do 1 binary step back - holds. If we go too fast - we could miss a sweet spot. But this only applies to moving towars higher quality (i.e. all attempts failed yet). For going towards worse quality we DO NOT CARE about sweet spot at all - we reduce quality as long as it still passes our metrics.
-- Criterias for 3-way sweet spot change:
-    - When go towards lower quality (i.e. we do have a success already) - continue as 2-point up to any point until we reach boundary or get a miss.
-    - 3 way activates only when we do NOT have a success (not once) + reached the highest quality boundary + made a step back. This is the only way to activate 3-way. But needs 1 extra condition - best matching point (a failure still) is in the middle, i.e. we have 2 other points with worse score.
-
-Scoring, points selection, extrapolation - all look working in v3. Just conditions are wrong. And the code is too complex, I believe it could be simplified.
-
-One note worth attention in example above are points CRF 12.0 and CRF 11.5 - they get absolutely the same score. This ruins the line slope and can't really use 3-way algorithm there. Need to think how to work with that. Maybe dedup such points during 3-point selection (i.e. try picking next point in that direction till it differs from middle point, where middle point is the best score (Failing)?)? Not sure, but this happens quite often (often binary-identical files).
-
-I also want your take on search algorithm:
-
-- we have starting point and range to explore
-- encoding is heavy-weight, so we need to minimize number of steps
-- we need to pick attempt with optimal score
-   - optimal score currently is the closest to 0, but positive score is better then negative score.
-- quality must be granular (respecting quality granularity)
-- duplicate quality must never be seen for the same attempt
-- purpose is to select least size output (normally - size is directly related to quality value), while matching the score; with minimal possible number of steps
-- a fast exit on miniscule difference is acceptable
-- there could be cases, where we never reach wanted targets - in this case we should find the best scoring quality value (could be non-linear; like a quadratic / polynomic curve, but considering we have limited points (3-4 max normally) we can't really find its true form)
-- one extra note to consider - after the first attemp we do have multiple points and measurements.
-
-Current V3 search normally converges in ~4.1 attempts.
-Old V2 search converged normally in ~3.8 attempts, but had problems with attempts where we never reach a passing score (binary convergence is too slow for this case, like 8-10 attempts there).
-I belive a value of ~3.5 is possible for convergence. This directly affects speed of the pipeline, as each encode is very costly.
-
-Extra thoughts:
-
-- 1 point - just move in the opposite direction based on pass/fail - half range (binary) to that direction sentinel (if not clamped by max step).
-- 2 points or more, all same side - our purpose is to reach a breaking point as soon as possible. Try to reach sentinel as fast as possible? or do outside-of-the-range extrapolation from known points (but not less then half range left)
-- 3 points or more, all fail, sentinel reached - check for sweet spot (half-range back to nearest point)
-- 3 points or more, all fail, back-step check done - try to pick 3 points (best score + neighbors with differing scores) - if possible - search for sweet spot by binary splitting largest range (without duplication of already tested points)
-- 2 points or more, both sides (pass and fail) - we try to narrow down - interpolate (ideally from both sides) - try next - narrow down range with new point, keep going until fast exit or new point impossible (range narrowed to granularity).
-- best score = positive, closer to 0 (smaller) or equal score but with lower quality knob (smaller size)
-- if all passing or all fail - round to increase step (outwards) - we need to find boundary fast.
-- step from passing and step from failure - they make different steps (pass often jumping back too far; like 18 - miss, 12 - pass, 17.5 jump). We need to review algorithm skew OR use both (this is for 2-points mode, where we have both boundaries and can calculate from both ends).
-
-### Research snapshot (2026-12-04) — the candidate to implement
-
-Measured against V3 on real per-chunk encodes (attempts to convergence, same chunks, same targets): x265 ultrafast on two test sources (243 chunks) under four target sets, NVENC (120 chunks), AV1 SVT-AV1 preset 4 (120 chunks), x265 slow on one source (108 chunks).
-
-Unchanged on purpose: the scorer (`_score_attempt`), acceptance deltas, early acceptance (score 0), the winner rule (smallest positive score, tie → lower quality; on exhaustion the best score), granularity, range, max step.
-
-**The rule.** Points on the granularity grid; "better edge" = the range end with the higher quality.
-
-1. Start at the codec default quality. After it, half of the leftover toward the edge the result points to (pass → worse, fail → better).
-2. A passing point with a fail above it: bracket [P, F]. Adjacent → done. Else step to the earliest per-target crossing: for each target that fails at F, the straight line through the target's signed distances at P and F crosses zero at `P + dP / (dP − dF) · (F − P)`; take the crossing nearest to P; none → the midpoint.
-3. All passing: walk toward the worse edge. One point → half of the leftover; two or more → each target's crossing extrapolated beyond the nearest point, take the nearest one; no usable crossing (flat or reversed) → the edge in one step. The worse edge passes → done.
-4. All failing: the same walk toward the better edge, but take the farthest crossing; flat → the edge.
-5. Better edge reached and failing: one back-step, the midpoint between the edge and its nearest tried point — only in 2-point mode: not when the best point is off the edge AND at least three points exist.
-6. 3-point mode (all failing, best point interior): parabola through the best point and its two neighbours; concave → its vertex when it lies inside and is not the best point itself; else the midpoint of the larger gap beside the best point. Both gaps single steps → done.
-7. Every proposal snaps to the grid, never repeats a tried point, stays in range and within one max step of the last point (no untried point there → the nearest untried one of the one-max-step window).
-
-**Accepted (measured):** codec-default start with the half-leftover first step; earliest-crossing chord; edge fallback; parabola 3-way; back-step by point count.
-
-**Rejected (measured):**
-
-- Start at CRF 12: the best fixed start whenever the boundary median sits near 12 (x265 ultrafast and AV1 under `high`: −0.37 and −0.30 attempts against the codec-default start), but −0.07 on `medium`, +0.38 on `low`, +0.99 on a single target, +0.15 on x265 slow (boundary median 17.5) — it follows the target set and the encoder, not the config.
-- Start at the profile's nominal CRF: never better than the codec default.
-- First step as a fixed fraction of the range (±3 … ±12): no stable winner across target sets.
-- Adaptive start (running median of the winners): drifts on restart, wastes cached attempts.
-- Chord biased toward the fail, quadratic and two-sided predictors: no gain (the bias drops landings within one step of the boundary from 88% to 70/40/32%).
-- One-point distance estimate from the acceptance deltas: good for a passing point (89% within two steps), overshoots for a failing one (median +2, p75 +8 steps).
-- Other back-step variants: identical on x265, ±1 attempt on NVENC.
-
-**Results, mean attempts per chunk (V3 → V4):**
-
-- x265 ultrafast: `high` 4.04 → 3.72, `medium` 4.11 → 3.66, `low` 3.92 → 3.66, single target 4.07 → 4.07 (equal on every chunk). Chunks worse than V3: 7, 2, 3 and 0 of 243.
-- NVENC: 4.92 → 3.90.
-- AV1 (SVT-AV1, preset 4, `high`): 4.08 → 3.81 (34/5/81 of 120); start at CRF 12: 3.51.
-- x265 slow (one source, `high`): 3.62 → 3.30 (31/1/76 of 108).
-- Same winners as V3 except early-acceptance placements (§177).
-- V3's pass-side jump (next to the old fail, far from the winner): 20% of its pass steps on x265 ultrafast, 28% on x265 slow; none in V4 on any encoder tested.
-
----
-
 ## 52. h264 codec private data differs between winning encoding attempts
 
 h264 uses a single instance of codec private data. If it differs between chunks' winning attempts - h264 video cannot be merged and played later, unlike h265 or av1, which have local copies in blocks.
@@ -263,16 +166,6 @@ See also 76, 130.
 
 ---
 
-## 78. (HIGH) QualityPoint sentinel/measured split — refactor with the V4 spec — needs thinking
-
-2026-10-02: QualityPoint overloads one class for two concepts — a measured attempt (metrics dict) and an untested boundary marker (metrics=None, is_sentinel, fake score=0 that also means "winner"). Split into `QualityBoundary(q)` (sentinel) and a measured `QualityPoint(q, score, metrics: dict)` with metrics REQUIRED. Kills: metrics | None, is_sentinel, the `not self.is_sentinel` clauses in is_pass/is_fail/is_winner, the score=0 overload, and the narrowing asserts. Blast radius is quality.py only (17 is_sentinel checks + 8 sentinel constructions; no direct test usage). Do it as part of the QualitySearch V4 spec so the new algorithm builds on the clean record type.
-
-Part of effort of design through types.
-
-See also 51.
-
----
-
 ## 82. Research: multi-metric quality scoring/evaluation — joint paper review for possible improvements
 
 Born from the fixed-quality mode design discussion (2026-10-02). In fixed mode the optimization phase loses its "targets met -> compare sizes" assumption (knob pinned, strategies sit at different actual quality levels), so cross-strategy judging needs a defensible multi-metric story. Current working direction: anchor-relative deltas (size-winner strategy as reference) + Pareto dominance pruning, no composite scalar. This item collects sources for a dedicated joint research pass over the papers.
@@ -376,7 +269,7 @@ Why it looks good:
 
 What it costs / needs first:
 
-- The scheduler rework itself: per-chunk search (§51) unchanged — this changes attempt ORDER, parallelism shape, and the global stop condition.
+- The scheduler rework itself: per-chunk search unchanged — this changes attempt ORDER, parallelism shape, and the global stop condition.
 - Merge-on-current-best: "materialize as is" requires merging every chunk's current winner (wave 1 guarantees one attempt per chunk — no gaps); re-merging as winners change composes with the §86/§100/§101 invalidation work.
 - Total encodes do NOT shrink by themselves (a wave = one attempt for that chunk, same count as depth-first) — the count win comes from warm-starts   and probe seeding, not from the wave structure.
 
@@ -1294,7 +1187,19 @@ A research/experiment on a short test for high profile targets reaching with av1
 
 ---
 
-## Last known = 178
+## 179. Steering docs and CONTRIBUTING still name the Python 3.14 line after the 3.15 migration
+
+2026-12-06: `pyproject.toml` requires `>=3.15` and `.python-version` is `3.15` (the 0.41.0 migration), but `.kiro/steering/code-style.md` ("Targeting Python>=3.14 syntax. Interpreter pinned via `.python-version` (3.14.x line, not 3.15)"), `.kiro/steering/dependencies.md` ("Targeting Python>=3.14") and `CONTRIBUTING.md` ("Python 3.14+") still describe the 3.14 line — `code-style.md` states the opposite of the pinned interpreter.
+
+---
+
+## 180. (HIGH) A dry run deletes the winners of strategies that are not selected
+
+2026-12-06: a dry run (`pyqenc video <source> --work-dir <dir> --strategies "h265+ultrafast"`, no `-y`) on a work directory whose `encoded/` held the winners of other strategies logged, for each of them, `encoded/<strategy> is orphaned (strategy is no longer selected) — pruning its winners.`, and the directories were gone afterwards — while the same run ended with `✔ Video processing completed (no new files created)`. Cause: the encoding phase's winner-layer curation (`pyqenc/phases/encoding.py`, the `shutil.rmtree(strategy_dir, ignore_errors=True)` under the "is orphaned" branch) runs on recovery without a dry-run guard. Same family as 176: a preview must change nothing on disk.
+
+---
+
+## Last known = 180
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
