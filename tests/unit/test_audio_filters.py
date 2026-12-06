@@ -59,6 +59,16 @@ def _astats_report(channel_peaks_db: list[float]) -> list[str]:
     return [line for block in blocks for line in block]
 
 
+_SILENT_ASTATS_STDERR = [
+    "[Parsed_astats_1 @ 0x0] Channel: 1",
+    "[Parsed_astats_1 @ 0x0] Peak level dB: -inf",
+    "[Parsed_astats_1 @ 0x0] Channel: 2",
+    "[Parsed_astats_1 @ 0x0] Peak level dB: -inf",
+    "[Parsed_astats_1 @ 0x0] Overall",
+    "[Parsed_astats_1 @ 0x0] Peak level dB: -inf",
+]
+
+
 class TestShippedFilters:
     """The shipped filter set is exactly the six union members."""
 
@@ -223,6 +233,24 @@ class TestTwoPassPeakNorm:
         cut   = next(i for i, line in enumerate(report) if line.endswith("Overall"))
         with pytest.raises(RuntimeError, match="parseable peak volume"):
             f.resolve(_STEREO, _measurement(report[:cut]))
+
+    def test_silent_track_gets_no_filter(self) -> None:
+        # Bug: digital silence reads "Peak level dB: -inf", and turning that
+        # scrape into a number raised ValueError — outside the per-job
+        # containment, so one silent track crashed the whole audio phase.
+        # Silence has no peak to normalise: any gain leaves it unchanged.
+        step = PeakNormInstance(target_dbfs=-1.0).resolve(_STEREO, _measurement(_SILENT_ASTATS_STDERR))
+        assert step.needs_pass is False
+        assert step.af == ""
+        assert step.out_layout.normalized == "2.0"
+
+    @given(reading=st.sampled_from(["-inf", "inf", "nan", "-nan"]))
+    def test_properties_non_finite_peak_applies_no_filter(self, reading: str) -> None:
+        """Property: whatever non-finite peak the report carries, peaknorm emits
+        no filter — never a gain, never an exception."""
+        report = ["[Parsed_astats_1 @ 0x0] Overall", f"[Parsed_astats_1 @ 0x0] Peak level dB: {reading}"]
+        step = PeakNormInstance(target_dbfs=-1.0).resolve(_STEREO, _measurement(report))
+        assert step.af == ""
 
 
 class TestTwoPassLoudNorm:

@@ -60,6 +60,8 @@ _51     = ChannelLayout.parse("5.1")
 # Canned stderr that the built-in two-pass filters can scrape, so a chain that
 # includes real peaknorm/loudnorm resolves to its final fragment on pass 2.
 _ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Overall", "[Parsed_astats_0 @ 0x55e] Peak level dB: -6.0"]
+# The report of digital silence: no finite peak, so peaknorm applies no filter.
+_SILENT_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Overall", "[Parsed_astats_0 @ 0x55e] Peak level dB: -inf"]
 _LOUDNORM_STDERR = [
     '[Parsed_loudnorm] {',
     '  "input_i" : "-18.0",',
@@ -363,6 +365,23 @@ class TestAfJoining:
 
         assert len(spy.calls) == 1
         assert "-af" not in spy.argv_of(0)
+
+    @pytest.mark.asyncio
+    async def test_silent_peaknorm_omits_af(self, source: AudioStream, out_dir: Path) -> None:
+        """A peaknorm that found no finite peak (digital silence) leaves no ``-af``.
+
+        Bug: a silent track must pass through untouched; a leftover empty
+        fragment would emit ``-af ""`` or a bare comma, which ffmpeg rejects.
+        """
+        palette = {"peak": PeakNormInstance(target_dbfs=-1.0)}
+        resolved = _resolved("peak", palette, ["peak"])
+        spy = _SpyRunner(stderr_per_call=[_SILENT_ASTATS_STDERR])
+
+        await execute_chain(resolved, source, out_dir, runner=spy)
+
+        assert len(spy.calls) == 2                 # measure, then apply
+        assert spy.af_of(0) == "astats"
+        assert "-af" not in spy.argv_of(1)
 
     @pytest.mark.asyncio
     async def test_downmix_active_then_dyn_joined_with_single_comma(self, source_51: AudioStream, out_dir: Path) -> None:

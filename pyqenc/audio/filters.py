@@ -33,6 +33,7 @@ This module is its canonical home.
 # CHerSun 2026
 
 import json
+import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -144,14 +145,14 @@ _LOUDNORM_JSON_RE: Final = re.compile(
 """Extracts the ``loudnorm`` JSON measurement block from ffmpeg stderr."""
 
 _ASTATS_PEAK_VOLUME_RE: Final = re.compile(
-    r"\[Parsed_astats_\d+ @ [^\]]*\] Overall.*?Peak level dB:\s*([-\d.]+)",
+    r"\[Parsed_astats_\d+ @ [^\]]*\] Overall.*?Peak level dB:\s*(\S+)",
     re.DOTALL,
 )
 """Extracts the overall ``Peak level dB`` reading from ``astats`` stderr output.
 
 ``astats`` reports one block per channel and then an ``Overall`` block; only the
 overall figure is the track's peak, since the first channel need not be the
-loudest.
+loudest. Digital silence reads ``-inf``.
 """
 # Sample lines:
 # [Parsed_astats_2 @ ...] Overall
@@ -165,7 +166,8 @@ class PeakNormInstance(_FilterInstanceBase):
     """Two-pass peak normalisation: measure peak (``astats``), apply gain.
 
     Preserves source sample rate and bit depth — it only applies a ``volume``
-    gain to shift the measured peak to ``target_dbfs``.
+    gain to shift the measured peak to ``target_dbfs``. A track without a
+    finite peak (digital silence) has nothing to normalise and gets no filter.
     """
 
     type:        Literal["peaknorm"] = "peaknorm"
@@ -176,7 +178,7 @@ class PeakNormInstance(_FilterInstanceBase):
         layout:      ChannelLayout,
         last_output: FFmpegRunResult | None,
     ) -> FilterStep:
-        """Measure on the first call, apply the measured gain on the second."""
+        """Measure on the first call, apply the measured gain on the second (none for silence)."""
         if last_output is None:
             # DON'T use `volumedetect`. It uses 16-bit samples internally and cannot represent positive volume.
             # Use dbl/flt format for downmixing and `astats` for peak measurement instead.
@@ -186,21 +188,40 @@ class PeakNormInstance(_FilterInstanceBase):
                 needs_pass = True,
                 out_layout = layout,
             )
-        # Pass 2 — scrape peak volume and apply the corrective gain.
-        stderr_text = "\n".join(last_output.stderr_lines)
-        match       = _ASTATS_PEAK_VOLUME_RE.search(stderr_text)
+        # Pass 2 — scrape the overall peak and apply the corrective gain; without
+        # a finite peak (digital silence) there is nothing to normalise.
+        peak_db = self._scrape_peak_db(last_output)
+        if peak_db is None:
+            return FilterStep(af="", needs_pass=False, out_layout=layout)
+        return FilterStep(
+            af         = f"volume={self.target_dbfs - peak_db:.4f}dB",
+            needs_pass = False,
+            out_layout = layout,
+        )
+
+    @staticmethod
+    def _scrape_peak_db(last_output: FFmpegRunResult) -> float | None:
+        """Extract the track's overall peak from the ``astats`` measurement output.
+
+        Args:
+            last_output: The measurement pass result carrying the ``astats``
+                report in ``stderr_lines``.
+
+        Returns:
+            The overall peak in dBFS, or ``None`` when the track has no finite
+            peak (digital silence reads ``-inf``).
+
+        Raises:
+            RuntimeError: When no parseable overall peak line is present.
+        """
+        match = _ASTATS_PEAK_VOLUME_RE.search("\n".join(last_output.stderr_lines))
         if not match:
             raise RuntimeError(
                 "peaknorm did not produce a parseable peak volume line "
                 f"(ffmpeg exit code {last_output.returncode})"
             )
-        max_volume_db = float(match.group(1))
-        gain_db       = self.target_dbfs - max_volume_db
-        return FilterStep(
-            af         = f"volume={gain_db:.4f}dB",
-            needs_pass = False,
-            out_layout = layout,
-        )
+        peak_db = float(match.group(1))
+        return peak_db if math.isfinite(peak_db) else None
 
 
 class LoudNormInstance(_FilterInstanceBase):
