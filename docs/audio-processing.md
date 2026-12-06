@@ -35,7 +35,7 @@ The built-in filter types are below.
 
 ### `peaknorm` — two-pass peak normalisation
 
-Measures the true peak of the track (via `volumedetect`), then applies a single `volume` gain so the peak lands at your target. Preserves sample rate and bit depth — it only shifts level.
+Measures the track's peak sample level across all channels (via `astats`), then applies a single `volume` gain so the peak lands at your target. Preserves sample rate and bit depth — it only shifts level.
 
 #### Parameters
 

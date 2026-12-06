@@ -9,6 +9,8 @@ never internal representation.
 from typing import get_args
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from pyqenc.audio.filters import (
@@ -35,6 +37,26 @@ def _measurement(stderr_lines: list[str], returncode: int = 0) -> FFmpegRunResul
         success      = returncode == 0,
         stderr_lines = stderr_lines,
     )
+
+
+def _astats_report(channel_peaks_db: list[float]) -> list[str]:
+    """Canned ``astats`` stderr in ffmpeg's shape: a block per channel, then the ``Overall`` block."""
+    prefix = "[Parsed_astats_1 @ 0x0]"
+    blocks = [[
+        f"{prefix} Channel: {index}",
+        f"{prefix} Max level: 0.500000",
+        f"{prefix} Peak level dB: {peak:.6f}",
+        f"{prefix} RMS level dB: -20.000000",
+        f"{prefix} RMS peak dB: -6.000000",
+    ] for index, peak in enumerate(channel_peaks_db, start=1)]
+    blocks.append([
+        f"{prefix} Overall",
+        f"{prefix} Max level: 0.500000",
+        f"{prefix} Peak level dB: {max(channel_peaks_db):.6f}",
+        f"{prefix} RMS level dB: -20.000000",
+        f"{prefix} RMS peak dB: -6.000000",
+    ])
+    return [line for block in blocks for line in block]
 
 
 class TestShippedFilters:
@@ -151,14 +173,39 @@ class TestTwoPassPeakNorm:
         assert step.af == "astats"
 
     def test_second_call_applies_measured_gain(self) -> None:
-        # Bug: mis-scraping max_volume (or ignoring it) would apply the wrong
-        # gain, over/under-shooting the target peak.
+        # Bug: mis-scraping the measured peak (or ignoring it) would apply the
+        # wrong gain, over/under-shooting the target peak.
         f = PeakNormInstance(target_dbfs=-1.0)
-        result = _measurement(["[Parsed_astats_1 @ 0x0] Peak level dB: -6.5"])
+        result = _measurement(_astats_report([-6.5, -9.0]))
         step = f.resolve(_STEREO, result)
         assert step.needs_pass is False
         # gain = target(-1.0) - measured(-6.5) = 5.5 dB
         assert step.af == "volume=5.5000dB"
+
+    def test_gain_follows_the_loudest_channel_not_the_first(self) -> None:
+        # Bug: astats prints a block per channel before the Overall block, and the
+        # scrape took the first "Peak level dB" — channel 1's. Whenever another
+        # channel was louder the gain fell short by that gap and the loud channel
+        # overshot the target (a 5.1 track's centre channel at +3 dBFS for a
+        # -1 dBFS target).
+        f = PeakNormInstance(target_dbfs=-1.0)
+        report = _astats_report([-7.371027, -9.055926, -3.314707, -47.597425, -17.413837, -17.605938])
+        step = f.resolve(_51, _measurement(report))
+        # gain = target(-1.0) - overall peak(-3.314707) = 2.314707 dB, not channel 1's 6.371027 dB
+        assert step.af == "volume=2.3147dB"
+
+    @given(
+        channel_peaks_db=st.lists(st.floats(min_value=-60.0, max_value=12.0, width=32), min_size=1, max_size=8),
+        target_dbfs=st.floats(min_value=-40.0, max_value=0.0, width=32),
+    )
+    def test_properties_gain_lands_the_loudest_channel_on_the_target(
+        self, channel_peaks_db: list[float], target_dbfs: float,
+    ) -> None:
+        """Property: whatever the channel peaks and their order, the emitted gain
+        brings the loudest channel to the target — no channel ends above it."""
+        step = PeakNormInstance(target_dbfs=target_dbfs).resolve(_51, _measurement(_astats_report(channel_peaks_db)))
+        gain_db = float(step.af.removeprefix("volume=").removesuffix("dB"))
+        assert gain_db == pytest.approx(target_dbfs - max(channel_peaks_db), abs=1e-4)
 
     def test_missing_measurement_raises(self) -> None:
         # Bug: proceeding without a parseable measurement would silently produce
@@ -166,6 +213,16 @@ class TestTwoPassPeakNorm:
         f = PeakNormInstance(target_dbfs=-1.0)
         with pytest.raises(RuntimeError, match="parseable peak volume"):
             f.resolve(_STEREO, _measurement(["no measurement here"], returncode=1))
+
+    def test_report_without_overall_block_raises(self) -> None:
+        # Bug: a report carrying per-channel blocks but no Overall block (an
+        # ffmpeg build without the summary) must fail loud — reading a
+        # per-channel figure instead is the channel-1 bug again.
+        f = PeakNormInstance(target_dbfs=-1.0)
+        report = _astats_report([-6.5, -3.0])
+        cut   = next(i for i, line in enumerate(report) if line.endswith("Overall"))
+        with pytest.raises(RuntimeError, match="parseable peak volume"):
+            f.resolve(_STEREO, _measurement(report[:cut]))
 
 
 class TestTwoPassLoudNorm:

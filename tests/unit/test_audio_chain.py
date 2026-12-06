@@ -59,7 +59,7 @@ _51     = ChannelLayout.parse("5.1")
 
 # Canned stderr that the built-in two-pass filters can scrape, so a chain that
 # includes real peaknorm/loudnorm resolves to its final fragment on pass 2.
-_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Peak level dB: -6.0"]
+_ASTATS_STDERR = ["[Parsed_astats_0 @ 0x55e] Overall", "[Parsed_astats_0 @ 0x55e] Peak level dB: -6.0"]
 _LOUDNORM_STDERR = [
     '[Parsed_loudnorm] {',
     '  "input_i" : "-18.0",',
@@ -237,8 +237,8 @@ class TestMeasurementAfIncludesFrozenFragments:
         """A finished filter's measurement must not drive the next filter.
 
         loudnorm's pass-1 ``resolve`` gets ``last_output=None`` (fresh), not
-        peaknorm's volumedetect result. If the executor leaked ``last_output``,
-        loudnorm would wrongly try to scrape volumedetect stderr as its JSON and
+        peaknorm's astats result. If the executor leaked ``last_output``,
+        loudnorm would wrongly try to scrape astats stderr as its JSON and
         the loudnorm analysis pass would never be issued — we would see only 2
         calls, and the loudnorm measurement pass (call 1) would be missing its
         ``print_format=json`` analysis fragment.
@@ -480,7 +480,7 @@ class TestChainCommandGolden:
     async def test_measurement_pass_golden_argv(self, source: AudioStream, out_dir: Path) -> None:
         palette = {"peak": PeakNormInstance(target_dbfs=-1.0)}
         resolved = _resolved("peak", palette, ["peak"])
-        spy = _SpyRunner(stderr_per_call=[["[Parsed_astats_0 @ 0x1] Peak level dB: -6.0"]])
+        spy = _SpyRunner(stderr_per_call=[["[Parsed_astats_0 @ 0x1] Overall", "[Parsed_astats_0 @ 0x1] Peak level dB: -6.0"]])
 
         await execute_chain(resolved, source, out_dir, runner=spy)
 

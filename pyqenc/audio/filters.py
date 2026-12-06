@@ -143,9 +143,18 @@ _LOUDNORM_JSON_RE: Final = re.compile(
 )
 """Extracts the ``loudnorm`` JSON measurement block from ffmpeg stderr."""
 
-_ASTATS_PEAK_VOLUME_RE: Final = re.compile(r"Peak level dB:\s*([-\d.]+)")
-"""Extracts the ``peak_volume`` reading from ``astats`` stderr output."""
-# Sample line:
+_ASTATS_PEAK_VOLUME_RE: Final = re.compile(
+    r"\[Parsed_astats_\d+ @ [^\]]*\] Overall.*?Peak level dB:\s*([-\d.]+)",
+    re.DOTALL,
+)
+"""Extracts the overall ``Peak level dB`` reading from ``astats`` stderr output.
+
+``astats`` reports one block per channel and then an ``Overall`` block; only the
+overall figure is the track's peak, since the first channel need not be the
+loudest.
+"""
+# Sample lines:
+# [Parsed_astats_2 @ ...] Overall
 # [Parsed_astats_2 @ ...] Peak level dB: 2.269108
 
 # ---------------------------------------------------------------------------
