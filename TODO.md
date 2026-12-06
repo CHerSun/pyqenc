@@ -905,6 +905,8 @@ keeps the original parameters. Discovered via the free-space work: the FLAC wors
 bound deliberately ignores the 192 kHz intermediate (uses the source rate), because the
 resample itself is a bug to fix here, not behavior to account for.
 
+2026-12-06, measured on this machine's ffmpeg 9.1: the linear-mode apply pass outputs the source rate and equals a plain gain sample for sample (lag 0, residual -164 dBFS). The 192 kHz output appears when loudnorm cannot run linear — the gain would push the true peak past `TP` — and it falls back to dynamic mode: 5,760,000 samples for 30 s of 48 kHz. A tail `aresample=<source rate>` or `aformat=sample_rates=<rate>` restores the rate with the exact sample count. The output option `-ar` restores it too but breaks codecs with a fixed rate (`libopus`), so the pin belongs in `-af`, not next to the encoder arguments. The chain-tail restore sketched in §190 covers this and §190 together.
+
 ---
 
 ## 161. CLI subcommands lack proper description
@@ -1323,6 +1325,8 @@ Evidence (the project's `execute_chain`, chain `[peaknorm]`, no encode filter �
 - Cost of leaving it: a real stereo track as 16-bit FLAC (28.05 MB) through `volume=-3dB` comes out at 63.47 MB as 24-bit (x2.26); untouched it stays 16-bit. ALAC behaves the same.
 - A pin works: `-sample_fmt s16` (ALAC: `s16p`) as an output option, or a tail `aformat=sample_fmts=s16` — 16-bit output at 26.59 MB (x0.95), round-to-nearest (max 0.5 LSB, no bias). `-bits_per_raw_sample 16` is accepted but silently ignored by the flac encoder. A pin the codec does not take fails loud (`aac`: "Specified sample format s16 is not supported"), so it must be keyed on the target codec.
 - The depth is already in the probe JSON: `bits_per_raw_sample` (FLAC, ALAC, TrueHD, 24/32-bit PCM), else `bits_per_sample` (16-bit PCM); absent for lossy codecs. 24-bit sources need no pin — `s32` is already the encoder's pick.
+
+2026-12-06, one restore at the chain tail would cover this and §160 together: keep the source stream's rate and depth on `AudioStreamInfo` (today `_base_ffprobe_fields` plus `layout` drop both, though the probe JSON carries them), then after the last filter append `aresample=<source rate>` to `-af` and pass `-sample_fmt s16` (`s16p` for ALAC) when the target is FLAC/ALAC and the source is 16-bit. Measured on a 44.1 kHz 16-bit source: both pins together give 44.1 kHz, 16-bit FLAC. The rate pin must be a filter — as an output option it breaks fixed-rate codecs; the depth pin must be an encoder argument — as a tail `aformat` it quantizes to 16-bit in front of a lossy encoder. Nothing else in the palette disturbs a stream parameter: `downmix` alone changes the layout (FLAC keeps `5.1(side)`; AAC and ALAC report plain `5.1` by codec design), and every filter preserves the sample count and the start.
 
 ---
 
