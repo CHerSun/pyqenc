@@ -3,7 +3,7 @@
 <!-- markdownlint-disable MD024 -->
 
 - Created: 2026-12-05
-- Completed:
+- Completed: 2026-12-06
 
 Replaces the V3 search (`2026-05-02 quality-search-v3`) and, with it, the whole
 V1/V2/V3 lineage. Takes the point-record split of TODO §78 into this spec.
@@ -186,25 +186,27 @@ Project terms are those of `docs/glossary.md`; three are added by this spec.
 
 #### Acceptance Criteria
 
-1. While every recorded attempt passes and the worse endpoint is not recorded,
-   the quality search shall take a same-side step toward the worse endpoint.
+1. While no recorded attempt fails above the passing attempt nearest the worse
+   endpoint and the worse endpoint is not recorded, the quality search shall
+   take a same-side step toward the worse endpoint, estimated from the
+   recorded passing attempts only.
 2. While every recorded attempt fails and the better endpoint is not recorded,
    the quality search shall take a same-side step toward the better endpoint.
-3. While exactly one attempt is recorded (the opening step), the quality
+3. While exactly one attempt feeds the step (the opening step), the quality
    search shall estimate the point half of the leftover to the endpoint and
-   at least one step away from the attempt, with the interval running from the
-   attempt to the endpoint.
-4. While two or more attempts are recorded, the quality search shall estimate
-   from the two recorded attempts nearest the endpoint, `f` (the farther one)
-   and `n` (the nearest): for every target whose signed distance has the same
-   sign at `f` and at `n` and lies nearer to zero at `n`, the crossing of the
-   straight line through them, which lies beyond `n`. Toward the worse endpoint
-   the estimate shall be the crossing nearest to `n`; toward the better
-   endpoint the crossing farthest from `n`.
+   at least one step away from that attempt, with the interval running from
+   the attempt to the endpoint.
+4. While two or more attempts feed the step, the quality search shall estimate
+   from the two nearest the endpoint, `f` (the farther one) and `n` (the
+   nearest): for every target whose signed distance has the same sign at `f`
+   and at `n` and lies nearer to zero at `n`, the crossing of the straight
+   line through them, which lies beyond `n`. Toward the worse endpoint the
+   estimate shall be the crossing nearest to `n`; toward the better endpoint
+   the crossing farthest from `n`.
 5. If no target gives a crossing beyond `n` (a flat or reversed curve), then
    the quality search shall estimate the endpoint itself.
-6. While two or more attempts are recorded, the step's interval shall run from
-   `n` to the endpoint, both included.
+6. While two or more attempts feed the step, the step's interval shall run
+   from `n` to the endpoint, both included.
 
 ### Requirement 7: Back-step
 

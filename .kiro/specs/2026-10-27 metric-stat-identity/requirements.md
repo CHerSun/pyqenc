@@ -19,6 +19,10 @@
 | Sidecar acceptance/identity model | `2026-10-07 artifact-recovery-ownership` | Untouched; only the `metrics` field typing changes (disk bytes identical). |
 | Fixed-mode narrower | `2026-10-02 fixed-quality` | Mechanics unchanged; the constant becomes a typed pair set. |
 
+`2026-12-05 quality-search` closes the deferral its design left to the next
+search spec — the point record's sentinel split "stays with V4": the new
+search keeps no boundary marker, so there is nothing to split.
+
 ## Introduction
 
 Measured quality metrics flow as `dict[str, float]` keyed by convention

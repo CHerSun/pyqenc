@@ -3,7 +3,7 @@
 <!-- markdownlint-disable MD024 -->
 
 - Created: 2026-12-05
-- Completed:
+- Completed: 2026-12-06
 
 Implements `requirements.md` in this folder. Research basis and the measured
 reason for every choice: `docs/quality-search-research.md`.
@@ -261,14 +261,14 @@ Black-box through `record()` and the reported state (`agent-testing.md`).
   curves — per target a linear or bent metric function over depth, with
   optional noise and an optional interior hump that passes only in a narrow
   band:
-  - every proposal is an untried grid point inside the range;
-  - with a max step, every proposal lies within one max step of the previous
-    attempt;
+  - every proposal is an untried grid point inside the range, and with a max
+    step within one max step of the previous attempt;
   - the search finishes within `_worse_depth + 1` attempts and stays done;
-  - a passing attempt is reported as the winner whenever one exists, with the
-    smallest score, and the nearest to the worse endpoint among equals;
-  - on a monotone curve the winner is the passing attempt nearest the worse
-    endpoint or the attempt just below it.
+  - the winner follows Requirement 10, and a passing attempt is never reported
+    as unmet;
+  - on a straight curve the winner is the passing grid point nearest the worse
+    endpoint, or the better endpoint when nothing passes;
+  - the same curve gives the same walk whichever endpoint is the better one.
 - Happy path for the hand-off between the two steps: a curve that fails
   everywhere except in a narrow interior band. The endpoint fails, the search
   takes the back-step, and the record of that attempt is what brings the
@@ -283,7 +283,8 @@ Black-box through `record()` and the reported state (`agent-testing.md`).
    (x265 ultrafast under four target sets, NVENC, SVT-AV1, x265 slow — over a
    thousand chunk searches) is fed to the production class with the measured
    metrics of each attempt; the proposed sequence must be identical.
-3. One live run on a short sample with `h265*+ultrafast`.
+3. One live run of the pipeline on a measured source, in the research work
+   directory so every recorded attempt is reused.
 
 ## Cross-spec impact
 

@@ -5,6 +5,11 @@
 - Created: 2026-04-06
 - Completed: 2026-04-06
 
+> **Note (2026-12-06 — successor):** `2026-12-05 quality-search` replaces
+> the search classes this spec and `2026-05-02 quality-search-v3` defined:
+> `QualitySearch` (V1), `QualitySearchV2`, `QualitySearchV3`, their base
+> class, the point record and the clamp / interpolation helpers are removed.
+
 > **Note (2026-04-06 — pre-implementation changes to superseded code):**
 > Before this refactor was implemented, the following changes were made to `CRFHistory` / `adjust_crf` and `CodecConfig`:
 > - `CodecConfig.quality_range` order preserved as-is; `quality_better`, `quality_worse`, `quality_higher_is_better` properties added.
