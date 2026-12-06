@@ -126,6 +126,8 @@ The three fold matrices differ in more than just LFE handling:
 LFE - low frequency effects channel. It preserves special effects, like explosions. Many people
 notice that LFE preservation gives sound more clarity.
 
+`std` and `boosted` can push the signal past full scale: with channels that peak together, `std` comes out about 6.7 dB above it and `boosted` about 3.2 dB. The chain keeps that in float, but the output clips — in the file for a lossless target, on playback for a lossy one — so follow the fold with a normaliser (`peaknorm`, `loudnorm` or `dynaudnorm`) unless that is what you want. `lfe` cannot exceed full scale: its coefficients sum to 1.
+
 ```yaml
 to_stereo:
   type: downmix
