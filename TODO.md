@@ -1199,7 +1199,102 @@ A research/experiment on a short test for high profile targets reaching with av1
 
 ---
 
-## Last known = 180
+## 181. A codec's own `default_quality` and `quality_granularity` are never checked — the first recorded attempt can assert
+
+Found 2026-12-06 in the review of the quality-search branch.
+
+**What the config layer has:** range endpoints are validated at the shared site (the subset rule and granularity alignment at every layer that declares a range — codec, profile, CLI override), and `default_quality` is auto-adjusted to the nearest bound whenever a `-q` override or a profile range excludes it (`_effective_codec`, `pyqenc/app_config.py`).
+
+**Gap:** nothing checks the codec's own `default_quality` against its own granularity or its own `quality_range`, nor the sign of its own `quality_granularity`. Without an override or a profile range `_effective_codec` returns the codec untouched, so the auto-adjust never runs.
+
+**Reproduce**, end to end through `load_app_config()` with a user-layer `codecs.h265-10bit` block:
+
+- `default_quality: 18.3` (granularity 0.5), no override — accepted; the encoding phase records the first attempt and `QualitySearch.record()` raises `AssertionError: quality 18.3 is not a grid point of granularity 0.5`.
+- `default_quality: 32` in the range 6–30, no override — accepted; `AssertionError: quality 32.0 lies outside the quality range`.
+- `default_quality: 18.3` with `-q 18:24` — the narrowing keeps it, the same assertion.
+- `quality_granularity: 0` — escapes config loading as a raw `decimal.InvalidOperation`, not a validation error.
+- `quality_granularity: -0.5` — accepted; the encoding phase's construction of the search raises `ValueError: granularity must be > 0`.
+- Controls: an off-grid range endpoint (`6.3`) is rejected at load, naming the codec and the nearest aligned values; an excluded default is clamped (`18.3` under `-q 20:24`, `32` under a profile range of 20–24).
+
+**Cause:** the first quality is not proposed by the search. The encoding loop supplies `default_quality.quantize(quality_granularity)` (`ChunkEncoder.encode_chunk`, `pyqenc/phases/encoding.py`), and `Decimal.quantize` rounds to the granularity's exponent, not to a multiple of it — `Decimal("18.3").quantize(Decimal("0.5"))` is `18.3`. The quality-search design declares an off-grid record impossible on the premise that the loop quantizes the first quality.
+
+**Consequence:** before the rework an off-grid start was recorded as it was and the search went on (`18.3 → 12.0 → 13.0 → 13.5`); now it is an assertion inside the encoding phase, after extraction, chunking and probe, on a configuration that used to run. The bundled config is unaffected — all seven codecs are aligned and in range.
+
+**Open:** where the check belongs — the config layer (a `CodecConfig` validator beside the endpoint one, so a misconfiguration fails at load and names the field) or the search (see 182); and whether to reject or to snap.
+
+---
+
+## 182. Quality search could take the codec config instead of standalone arguments
+
+Consideration 2026-12-06, from the review of the quality-search branch (see 181).
+
+**Today:** `QualitySearch(quality_better, quality_worse, quality_targets, granularity, quality_max_step=None)`. The encoding loop receives a `Strategy` (`ChunkEncoder.encode_chunk`) and fills four of the five arguments from `strategy.codec`, a `CodecConfig`; the fifth, the targets, is the plan's, passed alongside by the phase. `Strategy` holds `preset`, `profile`, `codec` and `profile_args` — nothing the search reads. `Strategy.FINGERPRINT_EXCLUDED_FIELDS` already names the four codec fields as the quality-proposal domain. One production call site; four in tests (`tests/unit/test_quality.py`, `tests/test_quality_search_properties.py`). Spec: `2026-12-05 quality-search`, Requirement 1.2.
+
+**For:** the four values describe one codec; a single argument cannot mix two codecs' fields; the search can own the start quality too, so the first attempt is proposed by the search like every later one — the seam behind 181.
+
+**Against / to settle:** Requirement 1.2 pins the signature under "the current contract", so this is a spec amendment (requirements, design, tasks). `CodecConfig` is mutable (`Strategy` is frozen and holds it) — the search should keep deriving its grid at construction and not retain the object. `CodecConfig` cannot be built from a grid alone: `name`, `quality_label`, `default_preset` and a matching `presets` are required, so the property tests, which generate grids, need a codec builder. No import cycle: `pyqenc.quality` already imports from `pyqenc.models`, and `models` does not import `quality`.
+
+**Open:** a `Strategy` argument would only be unwrapped to its `codec`. Validation stays in the config layer either way; the search keeps assertions for its own contract.
+
+---
+
+## 183. A misplaced config block is silently ignored; the architecture example shows a codec block un-nested
+
+Found 2026-12-06 while reproducing 181.
+
+**Reproduce:** a user-layer `pyqenc.yaml` holding a codec block at the top level (`h265-10bit:` with its fields) loads without a message and changes nothing. Codecs live under `codecs:`.
+
+**Cause:** the config models do not forbid unknown keys (pydantic's default is to ignore them).
+
+**Related:** the "Codec quality configuration" example in `docs/architecture.md` shows exactly that shape — `# In config.yaml — example for h265-10bit`, then the codec block at the top level. Its values were updated on the quality-search branch; its nesting was not.
+
+**Open:** reject unknown keys (`extra="forbid"`), warn on them, or only fix the example.
+
+---
+
+## 184. Quality search vocabulary is not in the glossary — needs a ruling
+
+2026-12-06: the quality-search spec defines *same-side step*, *3-point step*, *opening step* and *decision mode* in its own glossary and uses them in `docs/architecture.md` and in the docstrings of `pyqenc/quality.py`; `docs/glossary.md` gained only *bracket*, *crossing* and *back-step*. The vocabulary gate of `code-style.md` needs an explicit yes for a new term that appears in more than one place.
+
+**Open:** approve the four into the glossary, or reword.
+
+---
+
+## 185. Quality-search branch — review polish
+
+2026-12-06, review of the implementation on the quality-search branch; each item is small.
+
+- `QualitySearch._same_side_step`: `min(leftover, leftover * _HALF)` is always `leftover * _HALF`. The `min` was meaningful only in the reference implementation, where the reach could be a fixed fraction of the whole range.
+- `design.md` of the spec drifts from the code: it names `_earliest_crossing` (the earliest crossing is computed inline in `_bracket_step`), does not list `_step_from_passing`, counts four `find_worst_target` calls in the encoding phase (three plus one `failed_targets`), and its Errors table omits the out-of-range `AssertionError` that `record()` raises and the tests cover.
+- `tests/test_quality_search_properties.py`: the module docstring still names the archived `crf-search-refactor` spec.
+- `tests/unit/test_quality.py`: `test_error_handling_off_grid_quality_asserts` states that the encoding loop quantizes its first quality — the premise 181 shows false.
+- The grid helpers of `QualitySearch` (`_index_of`, `_depth_of`, `_quality_at`, `_estimated_quality`, `_best_depth`, `_last_depth`, `_within_max_step`, `_max_step_window`, `_in_three_point_mode`) carry no `Args:` / `Returns:` sections.
+
+---
+
+## 186. No test drives a passing multi-attempt search through `encode_chunk`
+
+2026-12-06: `ChunkEncoder.encode_chunk` is exercised by `tests/unit/test_encoding_phase.py` with a fake measurer — single-point runs (a collapsed range) and one ranged run that exhausts (range 18–19, unreachable targets), which asserts the log line. No test drives a search that passes on a later attempt, so the loop's winner hand-off — the best-changed snapshot that picks `final_attempt` against `best_fail_attempt`, and the `limited by` target — was checked by the live run only. In `tests/integration/test_encoding_quality.py` the one active test of `TestEncodeChunkQualitySearchIntegration` reads the method's source for the text `QualitySearch(` — the form `agent-testing.md` forbids — and the other two are permanently skipped ("ChunkEncoder constructor signature changed (collector arg added); needs update").
+
+**Open:** revive the two skipped tests against the current constructor with a curve that passes on a later attempt, and drop the source-inspection one.
+
+---
+
+## 187. The max-step search path has no real-data benchmark
+
+2026-12-06: the shipped VBR codec is the only one with `quality_max_step` (10.0 at granularity 0.5 — 20 steps). No strategy of the quality-search benchmark configured a max step, so the max-step window of `QualitySearch._propose` was checked by the unit happy path, the Hypothesis property and a differential fuzz against the reference implementation (10,055 generated searches with a max step, no mismatch) — never on measured encodes.
+
+**Open:** one benchmark round on the VBR codec with its max step configured.
+
+---
+
+## 188. The research benchmark harness breaks with the class rename
+
+2026-12-06: `oracle.py` in the research scratch folder (the location is in the untracked `.kiro/steering/environment.md`) imports `QualitySearchV3` from `pyqenc.quality` and swaps the search at `pyqenc.phases.encoding.QualitySearchV3`. After the quality-search rework neither name exists and V3 is no longer importable, so a further benchmark round needs the seam moved to `QualitySearch` and a V3 copy of the harness's own to compare against.
+
+---
+
+## Last known = 188
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
