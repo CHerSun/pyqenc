@@ -12,7 +12,7 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   may be called collapsed.
 - **quality** — the encoder knob value of one encode. `quality` on interface
   surfaces; `q` in compact contexts (CLI `-q`, filename tokens `.q<q>` /
-  `<LABEL>=<q>`, `QualityPoint.q`). `crf`/`cq`/`qp` appear only as literal
+  `<LABEL>=<q>`). `crf`/`cq`/`qp` appear only as literal
   ffmpeg arguments; display goes through **quality label**; persisted forms are
   neutral (`quality`).
 - **quality label** — the codec's display name for the knob (CRF, CQ, QP,
@@ -75,14 +75,23 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
 
 ## Search and artifacts
 
-- **quality search** — the per-chunk knob search (`QualitySearch` V1/V2/V3
-  lineage).
+- **quality search** — the per-chunk knob search (`QualitySearch`): walks the
+  quality range attempt by attempt toward the winner.
+- **bracket** — the passing attempt nearest the worse endpoint together with
+  the nearest failing attempt above it; adjacent, they mark the exact
+  boundary.
+- **crossing** — the quality where a target's straight line through two
+  attempts reaches the target value. The quality search steps to the *earliest
+  crossing* of a bracket, the one nearest the passing attempt.
+- **back-step** — the single step toward better quality the quality search
+  takes once the better endpoint itself has failed.
 - **attempt** — one encoded chunk at one quality under one strategy: an
   *intermediate* plus its sidecar. The reproduction cache: re-judging
   substrate, lazily re-measured, cleanup-swept, never traversed by later
   phases.
 - **winner** — the attempt with the smallest positive delta from the targets
-  (on exhaustion, the best failing attempt — `targets_met: false`), promoted
+  (among equals, the one nearest the worse endpoint; on exhaustion, the best
+  failing attempt — `targets_met: false`), promoted
   per (chunk, strategy): an *artifact* plus its sidecar. *Early acceptance* is
   recognizing the winner without exhausting the search — a mechanism, not a
   separate concept.

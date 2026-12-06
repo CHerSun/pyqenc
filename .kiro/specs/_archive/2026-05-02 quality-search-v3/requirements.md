@@ -9,6 +9,12 @@
 
 ## Cross-Spec Notes
 
+> **Superseded (2026-12-06) by `2026-12-05 quality-search`.** The single
+> search class that spec defines replaces the V1/V2/V3 lineage: the abstract
+> base, `QualitySearch` (V1), `QualitySearchV2`, `QualitySearchV3`, the point
+> record and the clamp / interpolation helpers are removed, and the encoding
+> phase instantiates the new class.
+
 `2026-10-27 metric-stat-identity` types the search's parameters: `record()`/
 `best_metrics`/`QualityPoint.metrics` carry `TargetedMetrics` (the narrowed
 set role) and every key reconstruction `f"{t.metric}_{t.statistic}"` becomes

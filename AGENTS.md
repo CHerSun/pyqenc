@@ -3,6 +3,15 @@
 Where to look. Rules first; when anything conflicts, steering docs win.
 Read related docs if needed for the task.
 
+## Docs writing rules
+
+- Docstrings — concise, what it does, what matters for consumers; no history, no reflection
+- In-code clarifying comments — no history, but could add reflection on why
+- Unpublished docs (not in main) — no history still.
+- Published docs (went into main) — could contain a short backwards reference.
+- Specs — are the history, the snapshot in time. New specs could override previous ones, but previous ones shouldn't be rewritten.
+- Research docs (logbooks) — should follow a schema: what we are researching and why, what is the expected outcome; after that a loop of hypothesis-its research/testing-reasoning, repeated until we exhaust search options or find a suitable solution; concise research summary.
+
 ## Rules — `.kiro/steering/`
 
 Product:

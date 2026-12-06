@@ -1,8 +1,8 @@
-"""Unit tests for quality measurement and quality search."""
+"""Unit tests for quality measurement and the quality search."""
 
+import itertools
 from collections.abc import Callable
 from decimal import Decimal
-from typing import ClassVar
 
 import pytest
 from hypothesis import given
@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
 from pyqenc.models import CodecConfig, QualityTarget
-from pyqenc.quality import QualitySearch, QualitySearchBase, _score_attempt, effective_sampling
+from pyqenc.quality import QualitySearch, _score_attempt, effective_sampling
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 
@@ -19,158 +19,376 @@ def _tm(**pairs: float) -> TargetedMetrics:
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
-_QUALITY_MIN = Decimal("0")
-_QUALITY_MAX = Decimal("51")
-_GRAN       = Decimal("0.5")   # default granularity used in tests
-_GRAN_INT   = Decimal("1")     # integer-step granularity (QP-style)
+_VMAF_MIN = "vmaf-min"
+_PSNR_MIN = "psnr-min"
+_BETTER   = Decimal("6")     # an x265-like range: the lower quality value is the better one
+_WORSE    = Decimal("30")
+_GRAN     = Decimal("0.5")
+_START    = Decimal("18.0")
+_MAX_ATTEMPTS = 60           # above the 49 grid points of the range: a search that never ends fails here
 
 
-def _d(v: str | float) -> Decimal:
-    """Shorthand: convert to Decimal via str to avoid float imprecision."""
-    return Decimal(str(v))
+def _target(key: str, value: float) -> QualityTarget:
+    return QualityTarget(identity=MetricStatKey.parse(key), value=value)
 
 
-def _vmaf_target(value: float = 95.0) -> QualityTarget:
-    return QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=value)
-
-
-def _pass_metrics(vmaf: float = 96.0) -> TargetedMetrics:
-    """Metrics that pass a vmaf-min=95 target."""
-    return _tm(vmaf_min=vmaf)
-
-
-def _fail_metrics(vmaf: float = 80.0) -> TargetedMetrics:
-    """Metrics that fail a vmaf-min=95 target."""
-    return _tm(vmaf_min=vmaf)
-
-
-def _make_search(
-    better: str = "0",
-    worse:  str = "51",
-    gran:   str = "0.5",
-    target: float = 95.0,
+def _search(
+    *targets:     QualityTarget,
+    max_step:     Decimal | None = None,
+    better:       Decimal = _BETTER,
+    worse:        Decimal = _WORSE,
 ) -> QualitySearch:
+    """A search over the default test range with the given targets."""
     return QualitySearch(
-        quality_better  = _d(better),
-        quality_worse   = _d(worse),
-        quality_targets = [_vmaf_target(target)],
-        granularity     = _d(gran),
+        quality_better   = better,
+        quality_worse    = worse,
+        quality_targets  = list(targets),
+        granularity      = _GRAN,
+        quality_max_step = max_step,
     )
 
 
+def _drive(
+    search:    QualitySearch,
+    metrics_at: Callable[[Decimal], TargetedMetrics],
+    start:     Decimal = _START,
+) -> list[Decimal | None]:
+    """Record the attempt at *start* and every proposed quality thereafter.
+
+    Returns what each ``record()`` call proposed, in order; the last one is
+    ``None``.
+    """
+    outcomes:  list[Decimal | None] = []
+    quality:   Decimal               = start
+    for _ in range(_MAX_ATTEMPTS):
+        proposed = search.record(quality, metrics_at(quality))
+        outcomes.append(proposed)
+        if proposed is None:
+            return outcomes
+        quality = proposed
+    pytest.fail(f"the search did not finish within {_MAX_ATTEMPTS} attempts")
+
+
 class TestQualitySearch:
-    """Unit tests for QualitySearch. Validates: Requirements 2.1–2.3, 2.6, 2.7, 5.1–5.5"""
+    """The quality search through ``record()`` and its reported state.
 
-    _BETTER = Decimal("0")
-    _WORSE  = Decimal("51")
-    _GRAN   = Decimal("0.5")
-    _TARGET: ClassVar[list[QualityTarget]] = [
-        QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)
-    ]
+    Validates: spec 2026-12-05 quality-search, Requirements 1–11.
+    """
 
-    def _make(
-        self,
-        *,
-        better:  Decimal | None = None,
-        worse:   Decimal | None = None,
-        targets: list[QualityTarget] | None = None,
-        gran:    Decimal | None = None,
-    ) -> QualitySearch:
-        return QualitySearch(
-            quality_better  = better  if better  is not None else self._BETTER,
-            quality_worse   = worse   if worse   is not None else self._WORSE,
-            quality_targets = targets if targets is not None else self._TARGET,
-            granularity     = gran    if gran    is not None else self._GRAN,
-        )
+    # ------------------------------------------------------------------
+    # Happy paths
+    # ------------------------------------------------------------------
 
-    def test_initial_state(self) -> None:
-        s = self._make()
-        assert s.best_quality is None
-        assert s.best_metrics is None
-        assert s.best_targets_met is False
-        assert s.attempts == 0
+    def test_happy_path_linear_curve_converges_on_its_boundary(self) -> None:
+        """A straight quality curve ends on its exact boundary: the winner is
+        the highest passing quality.
 
-    def test_pass_updates_best(self) -> None:
-        s = self._make()
-        s.record(Decimal("18.0"), _tm(vmaf_min=96.0))
-        assert s.best_targets_met is True
-        assert s.best_quality == Decimal("18.0")
-        assert s.attempts == 1
+        Bug prevented: a winner below the highest passing quality (a larger
+        file for no quality), or a search that stops before the passing and
+        the failing attempt are adjacent.  ``vmaf = 111.45 - 1.25 * CRF``
+        crosses the target 95 between CRF 13.0 and 13.5.
+        """
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            return _tm(vmaf_min=111.45 - 1.25 * float(crf))
 
-    def test_fail_updates_best_fail(self) -> None:
-        s = self._make()
-        s.record(Decimal("25.0"), _tm(vmaf_min=80.0))
-        assert s.best_targets_met is False
-        assert s.best_quality == Decimal("25.0")
-        assert s.attempts == 1
+        search = _search(_target(_VMAF_MIN, 95.0))
 
-    def test_attempts_increments_every_call(self) -> None:
-        s = self._make()
-        s.record(Decimal("25.0"), _tm(vmaf_min=80.0))
-        s.record(Decimal("15.0"), _tm(vmaf_min=96.0))
-        assert s.attempts == 2
+        assert _drive(search, metrics) == [
+            Decimal("12.0"), Decimal("13.0"), Decimal("13.5"), None,
+        ]
+        assert search.best_quality == Decimal("13.0")
+        assert search.best_targets_met is True
+        assert search.attempts == 4
+        assert search.best_metrics is not None
+        assert search.best_metrics[_target(_VMAF_MIN, 95.0).identity] == pytest.approx(95.2)
 
-    def test_exhaustion_returns_none(self) -> None:
-        # Tight bracket: better=19.0, worse=19.5 (span == granularity)
-        s = QualitySearch(
-            quality_better  = Decimal("19.0"),
-            quality_worse   = Decimal("19.5"),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        # First record a pass at better, then a fail at worse — bracket collapses
-        s.record(Decimal("19.0"), _tm(vmaf_min=96.0))
-        result = s.record(Decimal("19.5"), _tm(vmaf_min=80.0))
-        assert result is None
+    def test_happy_path_pass_then_miss_follows_the_failing_target(self) -> None:
+        """After a pass, the next point follows the earliest crossing of the
+        targets that fail at the miss.
 
-    def test_subsequent_calls_after_exhaustion_return_none(self) -> None:
-        s = QualitySearch(
-            quality_better  = Decimal("19.0"),
-            quality_worse   = Decimal("19.5"),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        s.record(Decimal("19.0"), _tm(vmaf_min=96.0))
-        s.record(Decimal("19.5"), _tm(vmaf_min=80.0))
-        # All subsequent calls must return None
-        assert s.record(Decimal("19.0"), _tm(vmaf_min=96.0)) is None
-        assert s.record(Decimal("19.5"), _tm(vmaf_min=80.0)) is None
-
-    def test_raises_if_better_equals_worse(self) -> None:
-        # equal boundaries are now valid — single-point search: first record() returns None
-        s = QualitySearch(
-            quality_better  = Decimal("18"),
-            quality_worse   = Decimal("18"),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        result = s.record(Decimal("18"), _tm(vmaf_min=96.0))
-        assert result is None
-        assert s.best_quality == Decimal("18")
-
-    def test_raises_if_granularity_zero(self) -> None:
-        with pytest.raises(ValueError):
-            QualitySearch(
-                quality_better  = Decimal("0"),
-                quality_worse   = Decimal("51"),
-                quality_targets = self._TARGET,
-                granularity     = Decimal("0"),
+        Bug prevented: the jump next to the first miss.  The target with the
+        least surplus at the passing point (psnr-min) still passes at the
+        miss, so its line points beyond the miss: following it lands one step
+        below the miss (CRF 17.5), four steps from the winner.  vmaf-min fails
+        at the miss and crosses at CRF 13.04.
+        """
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            return _tm(
+                vmaf_min=111.45 - 1.25 * float(crf),
+                psnr_min=46.0 - 0.05 * float(crf),
             )
 
-    def test_early_acceptance_returns_none(self) -> None:
-        # surplus well within acceptance_delta → early acceptance
-        delta  = MetricType.VMAF.info.acceptance_delta
-        s      = self._make()
-        result = s.record(Decimal("18.0"), _tm(vmaf_min=95.0 + delta * 0.5))
-        assert result is None
-        assert s._exhausted is True
+        search = _search(_target(_VMAF_MIN, 95.0), _target(_PSNR_MIN, 45.0))
 
-    def test_pass_then_fail_best_quality_is_pass(self) -> None:
-        s = self._make()
-        s.record(Decimal("18.0"), _tm(vmaf_min=96.0))  # pass
-        s.record(Decimal("20.0"), _tm(vmaf_min=80.0))  # fail
-        assert s.best_targets_met is True
-        assert s.best_quality == Decimal("18.0")
+        assert _drive(search, metrics) == [
+            Decimal("12.0"), Decimal("13.0"), Decimal("13.5"), None,
+        ]
+        assert search.best_quality == Decimal("13.0")
+        assert search.best_targets_met is True
+
+    def test_happy_path_passing_curve_walks_to_the_worse_endpoint(self) -> None:
+        """While every attempt passes, the search walks to the worse endpoint
+        and stops there.
+
+        Bug prevented: a search that keeps stepping inside the range after the
+        worse endpoint passed, or one that stops short of it.  ``vmaf =
+        100 - 0.1 * CRF`` passes everywhere.
+        """
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            return _tm(vmaf_min=100.0 - 0.1 * float(crf))
+
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert _drive(search, metrics) == [Decimal("24.0"), Decimal("30.0"), None]
+        assert search.best_quality == Decimal("30.0")
+        assert search.best_targets_met is True
+
+    def test_happy_path_flat_curve_takes_the_endpoint_and_the_smallest_passing_file(self) -> None:
+        """Identical metrics at every quality: the endpoint in one step, and
+        the endpoint as the winner.
+
+        Bug prevented: a flat curve sent the search halving its way to the
+        endpoint (7 attempts instead of 3), and the winner stayed the first
+        passing point — a larger file at identical quality.
+        """
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert _drive(search, lambda crf: _tm(vmaf_min=97.0)) == [
+            Decimal("24.0"), Decimal("30.0"), None,
+        ]
+        assert search.best_quality == Decimal("30.0")
+        assert search.best_targets_met is True
+
+    def test_happy_path_failing_curve_takes_the_back_step_then_the_three_point_step(self) -> None:
+        """A curve that fails everywhere except in a narrow band next to the
+        better endpoint.
+
+        Bug prevented: the band is missed.  The better endpoint itself fails,
+        so the search takes its one back-step; that attempt fails too but
+        scores above the endpoint, which makes the best attempt interior —
+        the next decision is the 3-point step, and its parabola vertex lands
+        on the band (vmaf 95.2 at depth 5, CRF 8.5).
+        """
+        vmaf_by_depth = {0: 94.2, 4: 94.6, 5: 95.2, 6: 94.4, 12: 94.0, 24: 93.0}
+        points        = sorted(vmaf_by_depth.items())
+
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            depth = float((crf - _BETTER) / _GRAN)
+            value = points[-1][1]
+            for (d0, v0), (d1, v1) in itertools.pairwise(points):
+                if d0 <= depth <= d1:
+                    value = v0 + (v1 - v0) * (depth - d0) / (d1 - d0)
+                    break
+            return _tm(vmaf_min=value)
+
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert _drive(search, metrics) == [
+            Decimal("12.0"), Decimal("6.0"), Decimal("9.0"), Decimal("8.5"), None,
+        ]
+        assert search.best_quality == Decimal("8.5")
+        assert search.best_targets_met is True
+
+    def test_happy_path_bitrate_like_range_mirrors_the_crf_range(self) -> None:
+        """The same curve gives the same walk in depths when the better
+        endpoint is the higher quality value.
+
+        Bug prevented: a step rule written for lower-is-better ranges, walking
+        away from the boundary on bitrate-like codecs.  The range 1000..20000
+        step 500 mirrors the CRF range 6..30 step 0.5, depth for depth.
+        """
+        better, worse, gran = Decimal("20000"), Decimal("1000"), Decimal("500")
+
+        def metrics(quality: Decimal) -> TargetedMetrics:
+            crf_equivalent = 6.0 + 0.5 * float((better - quality) / gran)
+            return _tm(vmaf_min=111.45 - 1.25 * crf_equivalent)
+
+        search = QualitySearch(
+            quality_better   = better,
+            quality_worse    = worse,
+            quality_targets  = [_target(_VMAF_MIN, 95.0)],
+            granularity      = gran,
+            quality_max_step = None,
+        )
+
+        assert _drive(search, metrics, start=Decimal("8000")) == [
+            Decimal("14000"), Decimal("13000"), Decimal("12500"), None,
+        ]
+        assert search.best_quality == Decimal("13000")
+        assert search.best_targets_met is True
+
+    def test_happy_path_max_step_caps_every_jump(self) -> None:
+        """A configured max step caps every proposal: the walk to the boundary
+        proceeds in steps of at most that size.
+
+        Bug prevented: a crossing estimate jumping over the max step.
+        """
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            return _tm(vmaf_min=111.45 - 1.25 * float(crf))
+
+        search = _search(_target(_VMAF_MIN, 95.0), max_step=Decimal("2.0"))
+
+        proposals = _drive(search, metrics)
+        assert proposals == [
+            Decimal("16.0"), Decimal("14.0"), Decimal("13.0"), Decimal("13.5"), None,
+        ]
+        walked = [_START, *(q for q in proposals if q is not None)]
+        assert all(
+            abs(next_q - prev_q) <= Decimal("2.0")
+            for prev_q, next_q in itertools.pairwise(walked)
+        )
+        assert search.best_quality == Decimal("13.0")
+
+    def test_happy_path_early_acceptance_ends_the_search(self) -> None:
+        """An attempt whose least surplus is within its acceptance delta is
+        the winner at once.
+
+        Bug prevented: the search stepping on after the winner (wasted
+        encodes), or recording a further attempt after it is done.
+        """
+        delta  = MetricType.VMAF.info.acceptance_delta
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert search.record(_START, _tm(vmaf_min=95.0 + delta / 2)) is None
+        assert search.best_quality == _START
+        assert search.best_targets_met is True
+        assert search.attempts == 1
+
+        assert search.record(Decimal("24.0"), _tm(vmaf_min=80.0)) is None
+        assert search.attempts == 1
+        assert search.best_quality == _START
+
+    def test_happy_path_collapsed_range_is_a_single_point_search(self) -> None:
+        """With equal endpoints the single quality is recorded once and the
+        search is done.
+
+        Bug prevented: a second proposal outside the one-point range — a
+        collapsed range must never search.
+        """
+        search = _search(_target(_VMAF_MIN, 95.0), better=Decimal("18"), worse=Decimal("18"))
+
+        assert search.record(Decimal("18"), _tm(vmaf_min=90.0)) is None
+        assert search.best_quality == Decimal("18")
+        assert search.best_targets_met is False
+
+    def test_happy_path_nothing_passes_reports_the_better_endpoint(self) -> None:
+        """With every attempt failing, the winner is the better endpoint,
+        reported as not meeting the targets.
+
+        Bug prevented: ``best_targets_met`` true for an all-failing search, or
+        a winner away from the better endpoint.  The walk reaches the endpoint
+        in one jump (the crossing lies beyond it); the back-step attempt fails
+        lower and nothing else applies.
+        """
+        def metrics(crf: Decimal) -> TargetedMetrics:
+            return _tm(vmaf_min=90.0 - 0.1 * float(crf))
+
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert _drive(search, metrics) == [Decimal("12.0"), Decimal("6.0"), Decimal("9.0"), None]
+        assert search.best_quality == Decimal("6.0")
+        assert search.best_targets_met is False
+        assert search.best_metrics is not None
+        assert search.best_metrics[_target(_VMAF_MIN, 95.0).identity] == pytest.approx(89.4)
+
+    # ------------------------------------------------------------------
+    # Reported state
+    # ------------------------------------------------------------------
+
+    def test_initial_state(self) -> None:
+        """Before any record the search reports no attempt and no winner."""
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        assert search.attempts == 0
+        assert search.best_quality is None
+        assert search.best_metrics is None
+        assert search.best_targets_met is False
+
+    def test_done_search_stays_done(self) -> None:
+        """After the search is done every record call returns ``None`` and
+        changes nothing — even one repeating a recorded quality.
+
+        Bug prevented: a finished search recording further attempts, or
+        raising on a repeat.
+        """
+        search = _search(_target(_VMAF_MIN, 95.0), better=Decimal("18"), worse=Decimal("18.5"))
+
+        assert _drive(search, lambda crf: _tm(vmaf_min=90.0), start=Decimal("18.5")) == [
+            Decimal("18.0"), None,
+        ]
+
+        assert search.record(Decimal("18.5"), _tm(vmaf_min=90.0)) is None
+        assert search.record(Decimal("18.0"), _tm(vmaf_min=90.0)) is None
+        assert search.attempts == 2
+        assert search.best_quality == Decimal("18.0")
+
+    # ------------------------------------------------------------------
+    # Error handling
+    # ------------------------------------------------------------------
+
+    def test_error_handling_non_positive_granularity_raises(self) -> None:
+        """Granularity must be positive: with zero or negative granularity the
+        grid is undefined and is rejected at construction."""
+        for granularity in (Decimal("0"), Decimal("-0.5")):
+            with pytest.raises(ValueError):
+                QualitySearch(
+                    quality_better   = _BETTER,
+                    quality_worse    = _WORSE,
+                    quality_targets  = [_target(_VMAF_MIN, 95.0)],
+                    granularity      = granularity,
+                    quality_max_step = None,
+                )
+
+    def test_error_handling_missing_metric_raises_and_records_nothing(self) -> None:
+        """An attempt without every targeted metric is rejected before it is
+        recorded.
+
+        Bug prevented: a half-recorded attempt poisoning the search (the same
+        quality then asserting as a repeat), or a message that does not say
+        which quality failed.
+        """
+        search = _search(_target(_VMAF_MIN, 95.0), _target(_PSNR_MIN, 45.0))
+
+        with pytest.raises(ValueError, match="18.0"):
+            search.record(_START, _tm(vmaf_min=96.0))
+        assert search.attempts == 0
+        assert search.best_quality is None
+
+        assert search.record(_START, _tm(vmaf_min=96.0, psnr_min=46.0)) is not None
+        assert search.attempts == 1
+
+    def test_error_handling_repeated_quality_asserts(self) -> None:
+        """Recording a quality twice is a programming error: the search never
+        proposes a recorded point.
+
+        Bug prevented: a repeated attempt silently overwriting the first
+        one's result.
+        """
+        search = _search(_target(_VMAF_MIN, 95.0))
+        search.record(_START, _tm(vmaf_min=80.0))
+
+        with pytest.raises(AssertionError):
+            search.record(_START, _tm(vmaf_min=80.0))
+
+    def test_error_handling_off_grid_quality_asserts(self) -> None:
+        """A quality between grid points is a programming error: proposals
+        are grid points and the encoding loop quantizes its first quality."""
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        with pytest.raises(AssertionError):
+            search.record(Decimal("18.3"), _tm(vmaf_min=80.0))
+        assert search.attempts == 0
+
+    def test_error_handling_out_of_range_quality_asserts(self) -> None:
+        """A quality outside the range is a programming error: the search
+        proposes inside the range and the codec clamps its default quality."""
+        search = _search(_target(_VMAF_MIN, 95.0))
+
+        with pytest.raises(AssertionError):
+            search.record(Decimal("5.5"), _tm(vmaf_min=96.0))
+        with pytest.raises(AssertionError):
+            search.record(Decimal("30.5"), _tm(vmaf_min=80.0))
+        assert search.attempts == 0
 
 
 class TestCodecConfigQualityLogPadding:
@@ -402,1008 +620,6 @@ class TestScoreAttempt:
         score   = _score_attempt(metrics, [target])
         # inf - 45.0 = inf → surplus is inf → positive score
         assert score > 0.0
-
-
-from pyqenc.quality import QualitySearchV2
-
-
-class TestQualitySearchV2:
-    """Unit tests for QualitySearchV2 observable behavior.
-
-    Uses CRF range [0, 51] (lower=better), granularity 0.5, VMAF target min=95.0.
-    All assertions use only the public API: record(), best_quality, best_metrics,
-    best_targets_met, attempts.
-    """
-
-    _BETTER  = Decimal("0")
-    _WORSE   = Decimal("51")
-    _GRAN    = Decimal("0.5")
-    _TARGET: ClassVar[list[QualityTarget]] = [
-        QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)
-    ]
-
-    # pass metrics: vmaf_min=96.0 → surplus > 0 → targets met
-    _PASS_M: ClassVar[TargetedMetrics] = _tm(vmaf_min=96.0)
-    # fail metrics: vmaf_min=80.0 → deficit → targets not met
-    _FAIL_M: ClassVar[TargetedMetrics] = _tm(vmaf_min=80.0)
-
-    @staticmethod
-    def _early_m() -> TargetedMetrics:
-        """Metrics that trigger early acceptance: surplus = delta * 0.5."""
-        delta = MetricType.VMAF.info.acceptance_delta
-        return _tm(vmaf_min=95.0 + delta * 0.5)
-
-    def _make(self) -> QualitySearchV2:
-        return QualitySearchV2(
-            quality_better  = self._BETTER,
-            quality_worse   = self._WORSE,
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-
-    # ------------------------------------------------------------------
-    # Initial state
-    # ------------------------------------------------------------------
-
-    def test_initial_state(self) -> None:
-        """Before any record() call: no best, no metrics, targets not met, 0 attempts."""
-        s = self._make()
-        assert s.best_quality is None
-        assert s.best_metrics is None
-        assert s.best_targets_met is False
-        assert s.attempts == 0
-
-    # ------------------------------------------------------------------
-    # Single attempt
-    # ------------------------------------------------------------------
-
-    def test_first_fail_sets_best(self) -> None:
-        """First failing attempt: best_quality is set, targets not met."""
-        s = self._make()
-        s.record(Decimal("25"), self._FAIL_M)
-        assert s.best_quality == Decimal("25")
-        assert s.best_targets_met is False
-        assert s.attempts == 1
-
-    def test_first_pass_sets_best(self) -> None:
-        """First passing attempt: best_quality is set, targets met."""
-        s = self._make()
-        s.record(Decimal("18"), self._PASS_M)
-        assert s.best_quality == Decimal("18")
-        assert s.best_targets_met is True
-        assert s.attempts == 1
-
-    def test_first_fail_returns_next_q(self) -> None:
-        """First failing attempt returns a next quality value to try (not None)."""
-        s = self._make()
-        result = s.record(Decimal("25"), self._FAIL_M)
-        assert result is not None
-        assert isinstance(result, Decimal)
-
-    def test_first_pass_returns_next_q(self) -> None:
-        """First passing attempt returns a next quality value to try (not None)."""
-        s = self._make()
-        result = s.record(Decimal("18"), self._PASS_M)
-        assert result is not None
-        assert isinstance(result, Decimal)
-
-    # ------------------------------------------------------------------
-    # Best tracking across multiple attempts
-    # ------------------------------------------------------------------
-
-    def test_pass_beats_fail_as_best(self) -> None:
-        """A passing attempt always becomes best over a prior failing attempt."""
-        s = self._make()
-        s.record(Decimal("25"), self._FAIL_M)
-        s.record(Decimal("18"), self._PASS_M)
-        assert s.best_quality == Decimal("18")
-        assert s.best_targets_met is True
-
-    def test_closer_fail_beats_farther_fail(self) -> None:
-        """Among two failing attempts, the one with higher score (closer to 0) is best."""
-        s = self._make()
-        s.record(Decimal("25"), _tm(vmaf_min=80.0))   # score ≈ -0.75
-        s.record(Decimal("15"), _tm(vmaf_min=88.0))   # score ≈ -0.35 — closer to target
-        assert s.best_quality == Decimal("15")
-        assert s.best_targets_met is False
-
-    def test_closer_pass_beats_farther_pass(self) -> None:
-        """Among two passing attempts, the one with lower score (closer to 0) is best."""
-        s = self._make()
-        s.record(Decimal("18"), _tm(vmaf_min=96.0))   # further from sweet spot
-        s.record(Decimal("22"), _tm(vmaf_min=95.6))   # closer to sweet spot
-        assert s.best_quality == Decimal("22")
-        assert s.best_targets_met is True
-
-    # ------------------------------------------------------------------
-    # Convergence: next quality stays within bounds
-    # ------------------------------------------------------------------
-
-    def test_next_quality_within_bounds(self) -> None:
-        """record() always returns a quality value within [quality_better, quality_worse]."""
-        s = self._make()
-        current_q = Decimal("25")
-        for _ in range(10):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            assert self._BETTER <= result <= self._WORSE, (
-                f"Next quality {result} is outside [{self._BETTER}, {self._WORSE}]"
-            )
-            current_q = result
-
-    def test_sweet_spot_passed_next_q_between_two_fails(self) -> None:
-        """After sweet spot is passed, next quality is within the full search range."""
-        s = self._make()
-        s.record(Decimal("15"), _tm(vmaf_min=88.0))   # closer to target
-        next_q = s.record(Decimal("25"), _tm(vmaf_min=80.0))   # worse → sweet spot passed
-        assert next_q is not None
-        assert self._BETTER <= next_q <= self._WORSE
-
-    def test_sweet_spot_passed_next_q_between_two_passes(self) -> None:
-        """After sweet spot is passed on the pass side, next quality is within the full search range."""
-        s = self._make()
-        s.record(Decimal("22"), _tm(vmaf_min=95.6))   # closer to sweet spot
-        next_q = s.record(Decimal("18"), _tm(vmaf_min=96.0))   # worse → sweet spot passed
-        assert next_q is not None
-        assert self._BETTER <= next_q <= self._WORSE
-
-    # ------------------------------------------------------------------
-    # Early acceptance
-    # ------------------------------------------------------------------
-
-    def test_early_acceptance_returns_none(self) -> None:
-        """A winner result (score == 0) causes record() to return None immediately."""
-        s = self._make()
-        result = s.record(Decimal("20"), self._early_m())
-        assert result is None
-        assert s.best_targets_met is True
-        assert s.best_quality == Decimal("20")
-
-    def test_subsequent_calls_after_early_acceptance_return_none(self) -> None:
-        """After early acceptance, all subsequent record() calls return None."""
-        s = self._make()
-        s.record(Decimal("20"), self._early_m())
-        assert s.record(Decimal("21"), self._early_m()) is None
-        assert s.record(Decimal("25"), self._FAIL_M) is None
-
-    # ------------------------------------------------------------------
-    # Exhaustion via tight range
-    # ------------------------------------------------------------------
-
-    def test_exhaustion_tight_range_terminates(self) -> None:
-        """A very tight range exhausts within a bounded number of iterations."""
-        s = QualitySearchV2(
-            quality_better  = Decimal("19"),
-            quality_worse   = Decimal("21"),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        current_q = Decimal("20")
-        for _ in range(20):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            current_q = result
-        else:
-            pytest.fail("QualitySearchV2 did not exhaust within 20 iterations on a tight range")
-
-    # ------------------------------------------------------------------
-    # Constructor validation
-    # ------------------------------------------------------------------
-
-    def test_raises_if_better_equals_worse(self) -> None:
-        """Equal boundaries are valid — single-point search: first record() returns None."""
-        s = QualitySearchV2(
-            quality_better  = Decimal("18"),
-            quality_worse   = Decimal("18"),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        result = s.record(Decimal("18"), self._PASS_M)
-        assert result is None
-        assert s.best_quality == Decimal("18")
-
-    def test_raises_if_granularity_zero(self) -> None:
-        """ValueError when granularity <= 0."""
-        with pytest.raises(ValueError):
-            QualitySearchV2(
-                quality_better  = Decimal("0"),
-                quality_worse   = Decimal("51"),
-                quality_targets = self._TARGET,
-                granularity     = Decimal("0"),
-            )
-
-
-class TestEncodeChunkIntegration:
-    """Unit tests for encode_chunk QualitySearchV2 integration.
-    Validates: Requirements 8.1–8.3, 7.5–7.6
-    """
-
-    def test_qualitysearchv2_imported_in_encoding(self) -> None:
-        """QualitySearchV3 is importable from pyqenc.phases.encoding (verifies the import exists)."""
-
-        import pyqenc.phases.encoding as enc_mod
-
-        # Verify QualitySearchV3 is accessible via the module's quality import
-        from pyqenc.quality import QualitySearchV3
-        assert QualitySearchV3 is not None
-        # Verify encoding module uses QualitySearchV3 (it's referenced in encode_chunk source)
-        import inspect
-        src = inspect.getsource(enc_mod.ChunkEncoder.encode_chunk)
-        assert "QualitySearchV3" in src, "encode_chunk must instantiate QualitySearchV3"
-
-    def test_qualitysearch_usable_as_drop_in(self) -> None:
-        """QualitySearch satisfies QualitySearchBase and can be used where V2 is expected."""
-        from pyqenc.models import QualityTarget
-        from pyqenc.quality import QualitySearch, QualitySearchBase
-
-        target = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)
-        s = QualitySearch(
-            quality_better  = Decimal("0"),
-            quality_worse   = Decimal("51"),
-            quality_targets = [target],
-            granularity     = Decimal("0.5"),
-        )
-        # Verify all protocol properties exist and have correct types.
-        assert isinstance(s.attempts, int)
-        assert s.best_quality is None
-        assert s.best_metrics is None
-        assert s.best_targets_met is False
-        result = s.record(Decimal("25"), _tm(vmaf_min=96.0))   # passing attempt
-        assert result is None or isinstance(result, Decimal)
-        # After one passing record call, attempts == 1 and best_quality is set.
-        assert s.attempts == 1
-        assert s.best_quality is not None
-        assert isinstance(s, QualitySearchBase)
-
-    def test_qualitysearch_protocol_structural_compatibility(self) -> None:
-        """QualitySearch inherits from QualitySearchBase."""
-        from pyqenc.models import QualityTarget
-        from pyqenc.quality import QualitySearch, QualitySearchBase
-
-        target = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)
-        s = QualitySearch(
-            quality_better  = Decimal("0"),
-            quality_worse   = Decimal("51"),
-            quality_targets = [target],
-            granularity     = Decimal("0.5"),
-        )
-        assert isinstance(s, QualitySearchBase)
-
-    def test_qualitysearchv2_protocol_structural_compatibility(self) -> None:
-        """QualitySearchV2 inherits from QualitySearchBase."""
-        from pyqenc.models import QualityTarget
-        from pyqenc.quality import QualitySearchBase, QualitySearchV2
-
-        target = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)
-        s = QualitySearchV2(
-            quality_better  = Decimal("0"),
-            quality_worse   = Decimal("51"),
-            quality_targets = [target],
-            granularity     = Decimal("0.5"),
-        )
-        assert isinstance(s, QualitySearchBase)
-
-
-from pyqenc.quality import QualitySearchV3
-
-
-class TestQualitySearchV3:
-    """Unit tests for QualitySearchV3 observable behavior.
-
-    Uses CRF range [0, 51] (lower=better), granularity 0.5, VMAF target min=95.0.
-    All assertions use only the public API: record(), best_quality, best_metrics,
-    best_targets_met, attempts.
-
-    Validates: Requirements 1.1-1.7, 2.1-2.5, 4.1, 5.1-5.5, 6.1, 7.1-7.4,
-               9.1-9.5, 10.1-10.5, 13.1-13.10
-    """
-
-    _BETTER = Decimal('0')
-    _WORSE  = Decimal('51')
-    _GRAN   = Decimal('0.5')
-    _TARGET: ClassVar[list[QualityTarget]] = [
-        QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=95.0)
-    ]
-
-    _PASS_M: ClassVar[TargetedMetrics] = _tm(vmaf_min=96.0)
-    _FAIL_M: ClassVar[TargetedMetrics] = _tm(vmaf_min=80.0)
-
-    @staticmethod
-    def _early_m() -> TargetedMetrics:
-        """Metrics that trigger early acceptance: surplus = delta * 0.5 -> score == 0."""
-        delta = MetricType.VMAF.info.acceptance_delta
-        return _tm(vmaf_min=95.0 + delta * 0.5)
-
-    def _make(
-        self,
-        better: str = '0',
-        worse:  str = '51',
-        gran:   str = '0.5',
-        target: float = 95.0,
-    ) -> QualitySearchV3:
-        return QualitySearchV3(
-            quality_better  = Decimal(better),
-            quality_worse   = Decimal(worse),
-            quality_targets = [QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=target)],
-            granularity     = Decimal(gran),
-        )
-
-    # ------------------------------------------------------------------
-    # 5.1 Initial state and constructor tests
-    # ------------------------------------------------------------------
-
-    def test_initial_state(self) -> None:
-        """Before any record() call: no best, no metrics, targets not met, 0 attempts.
-        Validates: Req 1.5, 13.1
-        """
-        s = self._make()
-        assert s.best_quality is None
-        assert s.best_metrics is None
-        assert s.best_targets_met is False
-        assert s.attempts == 0
-
-    def test_raises_if_granularity_zero(self) -> None:
-        """ValueError when granularity <= 0. Validates: Req 1.4, 13.1"""
-        with pytest.raises(ValueError):
-            QualitySearchV3(
-                quality_better  = Decimal('0'),
-                quality_worse   = Decimal('51'),
-                quality_targets = self._TARGET,
-                granularity     = Decimal('0'),
-            )
-
-    def test_raises_if_granularity_negative(self) -> None:
-        """ValueError when granularity < 0. Validates: Req 1.4"""
-        with pytest.raises(ValueError):
-            QualitySearchV3(
-                quality_better  = Decimal('0'),
-                quality_worse   = Decimal('51'),
-                quality_targets = self._TARGET,
-                granularity     = Decimal('-0.5'),
-            )
-
-    def test_equal_boundaries_single_point_search(self) -> None:
-        """Equal boundaries: first record() returns None, best_quality is set.
-        Validates: Req 1.3, 13.1
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('18'),
-            quality_worse   = Decimal('18'),
-            quality_targets = self._TARGET,
-            granularity     = self._GRAN,
-        )
-        result = s.record(Decimal('18'), self._PASS_M)
-        assert result is None
-        assert s.best_quality == Decimal('18')
-        assert s.attempts == 1
-        # All subsequent calls also return None
-        assert s.record(Decimal('18'), self._PASS_M) is None
-
-    def test_protocol_compliance(self) -> None:
-        """QualitySearchV3 inherits from QualitySearchBase. Validates: Req 1.1, 13.1"""
-        s = self._make()
-        assert isinstance(s, QualitySearchBase)
-
-    # ------------------------------------------------------------------
-    # 5.2 First-attempt behavior
-    # ------------------------------------------------------------------
-
-    def test_first_winner_returns_none(self) -> None:
-        """score == 0 on first attempt: record() returns None, best_quality set.
-        Validates: Req 2.1, 13.2
-        """
-        s      = self._make()
-        result = s.record(Decimal('20'), self._early_m())
-        assert result is None
-        assert s.best_quality == Decimal('20')
-        assert s.best_targets_met is True
-        assert s.attempts == 1
-
-    def test_first_pass_steps_toward_worse(self) -> None:
-        """First passing attempt: returned value is worse than input (higher CRF).
-        Validates: Req 2.2, 13.2
-        """
-        s      = self._make()
-        result = s.record(Decimal('18'), self._PASS_M)
-        assert result is not None
-        assert result > Decimal('18'), f'Expected next quality > 18 (worse), got {result}'
-        assert result <= Decimal('51')
-
-    def test_first_fail_steps_toward_better(self) -> None:
-        """First failing attempt: returned value is better than input (lower CRF).
-        Validates: Req 2.3, 13.2
-        """
-        s      = self._make()
-        result = s.record(Decimal('30'), self._FAIL_M)
-        assert result is not None
-        assert result < Decimal('30'), f'Expected next quality < 30 (better), got {result}'
-        assert result >= Decimal('0')
-
-    def test_first_pass_half_range_step(self) -> None:
-        """First pass: step is half the distance to quality_worse, snapped to granularity.
-        quality=18, quality_worse=51 -> half_range=(51-18)/2=16.5 -> next=34.5
-        Validates: Req 2.2, 2.4
-        """
-        s      = self._make()
-        result = s.record(Decimal('18'), self._PASS_M)
-        assert result == Decimal('34.5'), f'Expected 34.5, got {result}'
-
-    def test_first_fail_half_range_step(self) -> None:
-        """First fail: step is half the distance to quality_better, snapped to granularity.
-        quality=30, quality_better=0 -> half_range=(30-0)/2=15 -> next=15
-        Validates: Req 2.3, 2.4
-        """
-        s      = self._make()
-        result = s.record(Decimal('30'), self._FAIL_M)
-        assert result == Decimal('15'), f'Expected 15, got {result}'
-
-    def test_first_attempt_sets_best_quality(self) -> None:
-        """After first record(), best_quality is set regardless of pass/fail.
-        Validates: Req 10.2
-        """
-        s = self._make()
-        s.record(Decimal('25'), self._FAIL_M)
-        assert s.best_quality == Decimal('25')
-        assert s.attempts == 1
-
-    def test_attempts_increments_every_call(self) -> None:
-        """attempts increments on every record() call. Validates: Req 10.1"""
-        s = self._make()
-        assert s.attempts == 0
-        s.record(Decimal('25'), self._FAIL_M)
-        assert s.attempts == 1
-        s.record(Decimal('15'), self._PASS_M)
-        assert s.attempts == 2
-
-    # ------------------------------------------------------------------
-    # 5.3 Two-point same-side extrapolation
-    # ------------------------------------------------------------------
-
-    def test_two_point_same_side_extrapolation(self) -> None:
-        """2 same-side fail points: returned value is OUTSIDE both (extrapolated toward better).
-
-        Record CRF=30 -> fail (vmaf=80, large deficit).
-        Record CRF=15 -> fail (vmaf=90, smaller deficit, closer to target).
-        Both fail, outward = quality_better (CRF=0), not yet tested.
-        Different metric values give a non-flat curve so extrapolation projects
-        outside the two points (result < 15).
-        Validates: Req 4.1, 13.3
-        """
-        s = self._make(gran='1')
-        s.record(Decimal('30'), _tm(vmaf_min=80.0))   # fail, large deficit
-        result = s.record(Decimal('15'), _tm(vmaf_min=90.0))  # fail, smaller deficit
-        assert result is not None, 'Expected extrapolated value, got None'
-        assert result < Decimal('15'), f'Expected extrapolated value < 15, got {result}'
-
-    def test_two_point_same_side_extrapolation_pass_side(self) -> None:
-        """2 same-side pass points: returned value is OUTSIDE both toward quality_worse.
-
-        Record CRF=18 -> pass (vmaf=98, large surplus).
-        Record CRF=34 -> pass (vmaf=96, smaller surplus, closer to target).
-        Both pass, outward = quality_worse (CRF=51), not yet tested.
-        Proportional extrapolation projects past CRF=34 toward CRF=51 (result > 34).
-        Validates: Req 4.1, 13.3
-        """
-        s = self._make(gran='1')
-        s.record(Decimal('18'), _tm(vmaf_min=98.0))   # pass, large surplus
-        result = s.record(Decimal('34'), _tm(vmaf_min=96.0))  # pass, smaller surplus
-        assert result is not None, 'Expected extrapolated value, got None'
-        assert result > Decimal('34'), f'Expected extrapolated value > 34 (toward quality_worse), got {result}'
-
-    # ------------------------------------------------------------------
-    # 5.4 Direction-exhausted midpoint probe
-    # ------------------------------------------------------------------
-
-    def test_two_point_same_side_direction_exhausted_midpoint_probe(self) -> None:
-        """Direction exhausted + probe flag not set: midpoint between the two points returned.
-
-        Range [0, 20], gran=1.
-        Record CRF=15 -> fail (phase 0 steps toward better).
-        Record CRF=7 -> fail (phase 0 result: (15-0)/2=7.5->8, but let's use 7 directly).
-        Record CRF=0 (quality_better boundary) -> fail.
-        Now: 3 attempts. best = whichever fail is closest to target.
-        best's neighbour toward quality_better=0 is CRF=0, which IS tested -> direction exhausted.
-        Midpoint probe between the two same-side points.
-
-        Simpler approach: use a range where we can control exactly which 2 points
-        end up as best + neighbour with the boundary tested.
-        Validates: Req 5.3, 13.4
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('20'),
-            quality_targets = self._TARGET,
-            granularity     = Decimal('1'),
-        )
-        # Record CRF=10 -> fail (phase 0 steps to CRF=5)
-        r1 = s.record(Decimal('10'), _tm(vmaf_min=88.0))
-        assert r1 is not None
-        # Record CRF=5 -> fail (extrapolates toward CRF=0)
-        r2 = s.record(Decimal('5'), _tm(vmaf_min=92.0))
-        assert r2 is not None
-        # Record CRF=0 (quality_better boundary) -> fail
-        r3 = s.record(Decimal('0'), _tm(vmaf_min=93.0))
-        # Now quality_better=0 is in attempted_points -> direction exhausted for any fail pair
-        # The best is CRF=5 (score closest to 0 among fails).
-        # Its neighbour toward better is CRF=0 (tested) -> direction exhausted.
-        # Midpoint probe flag is False -> probe midpoint.
-        # If r3 is None the range already collapsed; otherwise it's the midpoint probe.
-        if r3 is None:
-            # Range collapsed before midpoint probe — drive further
-            pytest.skip('Range collapsed before midpoint probe scenario could be set up')
-        assert Decimal('0') < r3 < Decimal('5'), (
-            f'Expected midpoint probe between 0 and 5, got {r3}'
-        )
-
-    def test_two_point_same_side_direction_exhausted_after_probe(self) -> None:
-        """Direction exhausted + probe flag set: search exhausts within bounded iterations.
-        Validates: Req 5.4, 13.8
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('20'),
-            quality_targets = self._TARGET,
-            granularity     = Decimal('1'),
-        )
-        # Same setup as the midpoint probe test
-        r1 = s.record(Decimal('10'), _tm(vmaf_min=88.0))
-        assert r1 is not None
-        r2 = s.record(Decimal('5'), _tm(vmaf_min=92.0))
-        assert r2 is not None
-        s.record(Decimal('0'), _tm(vmaf_min=93.0))
-        # Drive to exhaustion — all remaining probes are fail
-        current_q = Decimal('3')  # start somewhere in the remaining range
-        for _ in range(30):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            current_q = result
-        else:
-            pytest.fail('Search did not exhaust within 30 iterations')
-
-    def test_midpoint_probe_flag_resets_on_new_best(self) -> None:
-        """Midpoint probe flag resets when best-scoring point changes.
-
-        Drive to direction-exhausted state so the probe flag is set,
-        then record a PASS at the probe point -> new best -> flag resets.
-        After reset the search should continue (not immediately exhaust).
-        Validates: Req 5.5, 13.4
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('51'),
-            quality_targets = self._TARGET,
-            granularity     = Decimal('1'),
-        )
-        # Build up two fail points, then test the better boundary to exhaust direction
-        r1 = s.record(Decimal('20'), _tm(vmaf_min=88.0))  # fail, phase 0 -> toward better
-        assert r1 is not None
-        r2 = s.record(Decimal('10'), _tm(vmaf_min=92.0))  # fail, extrapolates toward CRF=0
-        assert r2 is not None
-        # Test the better boundary -> direction exhausted
-        probe_q = s.record(Decimal('0'), _tm(vmaf_min=93.0))
-        # probe_q is the midpoint probe (or None if range collapsed)
-        if probe_q is None:
-            pytest.skip('Range collapsed before midpoint probe scenario')
-        # Record the probe as a PASS -> new best (pass beats fail) -> flag resets
-        result = s.record(probe_q, self._PASS_M)
-        assert s.attempts == 4
-        assert s.best_targets_met is True
-        # After flag reset the search has a pass/fail straddling pair and should continue
-        assert result is not None, (
-            'Search exhausted immediately after flag reset; flag did not reset correctly'
-        )
-
-    # ------------------------------------------------------------------
-    # 5.5 Two-point different-sides interpolation
-    # ------------------------------------------------------------------
-
-    def test_two_point_different_sides_interpolation(self) -> None:
-        """2 points on different sides: returned value is BETWEEN the two input points.
-
-        Record CRF=18 -> pass (phase 0 steps toward worse).
-        Record CRF=30 -> fail. Now one pass, one fail.
-        Interpolated result must be strictly between 18 and 30.
-        Validates: Req 6.1, 13.5
-        """
-        s      = self._make()
-        next_q = s.record(Decimal('18'), self._PASS_M)
-        assert next_q is not None
-        result = s.record(Decimal('30'), self._FAIL_M)
-        assert result is not None, 'Expected interpolated value, got None'
-        assert Decimal('18') < result < Decimal('30'), (
-            f'Expected interpolated value between 18 and 30, got {result}'
-        )
-
-    def test_two_point_different_sides_result_snapped(self) -> None:
-        """Interpolated result is snapped to granularity. Validates: Req 6.4, 8.1"""
-        s      = self._make(gran='0.5')
-        next_q = s.record(Decimal('18'), self._PASS_M)
-        assert next_q is not None
-        result = s.record(Decimal('30'), self._FAIL_M)
-        assert result is not None
-        assert result % Decimal('0.5') == Decimal('0'), (
-            f'Result {result} is not snapped to granularity 0.5'
-        )
-
-    # ------------------------------------------------------------------
-    # 5.6 Three-point forks
-    # ------------------------------------------------------------------
-
-    def test_three_point_spanning_both_sides(self) -> None:
-        """3 points spanning both sides: result is within the straddling sub-range.
-
-        Points: [15(pass), 20(fail), 25(fail)]
-        best = 20 (fail, score closest to 0 among fails).
-        lower_p = 15 (pass), upper_p = 25 (fail).
-        lower pair (15,20) straddles -> result between 15 and 20.
-        Validates: Req 7.1, 13.6
-        """
-        s = self._make(gran='1')
-        s.record(Decimal('25'), _tm(vmaf_min=80.0))   # fail, large deficit
-        s.record(Decimal('15'), self._PASS_M)          # pass
-        result = s.record(Decimal('20'), _tm(vmaf_min=93.0))  # fail, small deficit -> best fail
-        assert result is not None, 'Expected value within straddling range, got None'
-        assert Decimal('15') < result < Decimal('20'), (
-            f'Expected result between 15 and 20, got {result}'
-        )
-
-    def test_three_point_all_same_side_sweet_spot(self) -> None:
-        """3 points all same side: result is midpoint of the larger sub-range.
-
-        Points: [10(fail), 20(fail), 40(fail)].
-        best = 20 (score closest to 0).
-        left_range = |20-10| = 10, right_range = |40-20| = 20.
-        Larger = right -> midpoint(20, 40) = 30.
-        Validates: Req 7.2, 13.7
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('51'),
-            quality_targets = [QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=95.0)],
-            granularity     = Decimal('1'),
-        )
-        # Record in an order that builds up [10, 20, 40] without triggering exhaustion:
-        # CRF=40 fail -> phase0 returns 20; CRF=20 fail -> extrapolates to 10; CRF=10 fail
-        s.record(Decimal('40'), _tm(vmaf_min=82.0))   # fail, score ~ -0.87
-        s.record(Decimal('20'), _tm(vmaf_min=93.0))   # fail, score ~ -0.13 (best)
-        result = s.record(Decimal('10'), _tm(vmaf_min=85.0))  # fail, score ~ -0.67
-        # Now: sorted = [10(fail), 20(fail), 40(fail)], best=20
-        # left_range=10, right_range=20 -> midpoint(20,40)=30
-        assert result is not None, 'Expected sweet-spot midpoint, got None'
-        assert result == Decimal('30'), f'Expected midpoint 30, got {result}'
-
-    def test_three_point_both_pairs_straddle_prefers_worse_quality(self) -> None:
-        """When both adjacent pairs straddle, prefer the pair with the worse-quality neighbour.
-
-        Points: [15(fail), 20(pass), 25(fail)].
-        best = 20 (pass). lower_p=15(fail), upper_p=25(fail).
-        Both pairs straddle. Worse-quality neighbour = 25 (higher CRF = worse for CRF codec).
-        Preferred pair = (20, 25) -> result between 20 and 25.
-        Validates: Req 7.4, 13.7
-        """
-        s = self._make(gran='1')
-        s.record(Decimal('20'), self._PASS_M)           # pass, best
-        s.record(Decimal('15'), _tm(vmaf_min=93.0))     # fail
-        result = s.record(Decimal('25'), _tm(vmaf_min=93.0))  # fail
-        # sorted (quality_better=0 first) = [15(fail), 20(pass), 25(fail)]
-        # best=20(pass), lower=15(fail), upper=25(fail) -> both pairs straddle
-        # 25 is further from quality_better=0 -> worse-quality neighbour
-        # preferred pair = (20, 25) -> result between 20 and 25
-        assert result is not None, 'Expected value in preferred straddling range, got None'
-        assert Decimal('20') < result < Decimal('25'), (
-            f'Expected result between 20 and 25 (worse-quality pair preferred), got {result}'
-        )
-
-    # ------------------------------------------------------------------
-    # 5.7 Exhaustion behavior
-    # ------------------------------------------------------------------
-
-    def test_exhaustion_returns_none(self) -> None:
-        """record() returns None after the search window collapses. Validates: Req 9.1, 13.8"""
-        s = QualitySearchV3(
-            quality_better  = Decimal('19'),
-            quality_worse   = Decimal('20'),
-            quality_targets = self._TARGET,
-            granularity     = Decimal('0.5'),
-        )
-        current_q = Decimal('19.5')
-        for _ in range(20):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            current_q = result
-        else:
-            pytest.fail('QualitySearchV3 did not exhaust within 20 iterations on tight range')
-
-    def test_subsequent_calls_after_exhaustion_return_none(self) -> None:
-        """After exhaustion, all subsequent record() calls return None without mutating state.
-        Validates: Req 9.3, 13.8
-        """
-        s = QualitySearchV3(
-            quality_better  = Decimal('19'),
-            quality_worse   = Decimal('20'),
-            quality_targets = self._TARGET,
-            granularity     = Decimal('0.5'),
-        )
-        current_q = Decimal('19.5')
-        for _ in range(20):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            current_q = result
-        attempts_at_exhaustion = s.attempts
-        best_q_at_exhaustion   = s.best_quality
-        # All subsequent calls must return None and not mutate state
-        assert s.record(Decimal('19.5'), self._FAIL_M) is None
-        assert s.record(Decimal('20'),   self._PASS_M) is None
-        assert s.attempts     == attempts_at_exhaustion
-        assert s.best_quality == best_q_at_exhaustion
-
-    def test_winner_exhausts_immediately(self) -> None:
-        """Early acceptance (score == 0) exhausts the search; subsequent calls return None.
-        Validates: Req 9.2
-        """
-        s      = self._make()
-        result = s.record(Decimal('20'), self._early_m())
-        assert result is None
-        assert s.record(Decimal('20'), self._early_m()) is None
-        assert s.record(Decimal('25'), self._FAIL_M)    is None
-
-    # ------------------------------------------------------------------
-    # 5.8 Linear score curves
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _drive_to_exhaustion(
-        s:          QualitySearchV3,
-        metrics_fn:  Callable[[float], TargetedMetrics],
-        start_q:   Decimal,
-        max_iters: int = 200,
-    ) -> None:
-        """Drive a search to exhaustion using a callable metrics function."""
-        current_q = start_q
-        for _ in range(max_iters):
-            metrics = metrics_fn(float(current_q))
-            result  = s.record(current_q, metrics)
-            if result is None:
-                return
-            current_q = result
-        pytest.fail(f'Search did not exhaust within {max_iters} iterations')
-
-    def test_linear_curve_all_failing(self) -> None:
-        """Linear curve where all points fail: search exhausts, no pass recorded.
-        Validates: Req 13.9
-        """
-        # vmaf_min(q) = q - 105 -> always < 95 for q in [0, 51]
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=max(0.0, q - 105.0))
-
-        s = self._make(gran='1')
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_targets_met is False
-
-    def test_linear_curve_all_passing(self) -> None:
-        """Linear curve where all points pass: search exhausts, best is a pass.
-        Validates: Req 13.9
-        """
-        # vmaf_min(q) = 99 - q * 0.01 -> always > 95 for q in [0, 51]
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=99.0 - q * 0.01)
-
-        s = self._make(gran='1')
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_targets_met is True
-
-    def test_linear_curve_crossing_zero(self) -> None:
-        """Linear curve crossing zero: best_quality within 1 granularity of true crossing.
-
-        vmaf_min(q) = 95 + (25 - q) * 2.0
-        True crossing at q_cross = 25.0 (where vmaf_min = 95).
-        Validates: Req 13.9
-        """
-        q_cross = 25.0
-
-        def metrics_fn(q: float) -> TargetedMetrics:
-            vmaf = 95.0 + (q_cross - q) * 2.0
-            return _tm(vmaf_min=max(0.0, min(100.0, vmaf)))
-
-        gran = Decimal('1')
-        s    = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('51'),
-            quality_targets = [QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=95.0)],
-            granularity     = gran,
-        )
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_quality is not None
-        assert abs(float(s.best_quality) - q_cross) <= float(gran), (
-            f'best_quality={s.best_quality} is more than 1 gran from true crossing {q_cross}'
-        )
-
-    # ------------------------------------------------------------------
-    # 5.9 Quadratic score curves
-    # ------------------------------------------------------------------
-
-    def test_quadratic_curve_all_failing(self) -> None:
-        """Quadratic curve where all points fail: search exhausts, no pass recorded.
-        vmaf_min(q) = 90 - (q-25)^2 * 0.1 -> max is 90 < 95.
-        Validates: Req 13.10
-        """
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=max(0.0, 90.0 - (q - 25.0) ** 2 * 0.1))
-
-        s = self._make(gran='1')
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_targets_met is False
-
-    def test_quadratic_curve_all_passing(self) -> None:
-        """Quadratic curve where all points pass: search exhausts, best is a pass.
-        vmaf_min(q) = 99 - (q-25)^2 * 0.001 -> always > 95 for q in [0, 51].
-        Validates: Req 13.10
-        """
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=max(0.0, 99.0 - (q - 25.0) ** 2 * 0.001))
-
-        s = self._make(gran='1')
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_targets_met is True
-
-    def test_quadratic_curve_crossing_zero_min_inside(self) -> None:
-        """Quadratic with minimum inside range: best_quality within 1 gran of nearest root.
-
-        vmaf_min(q) = 85 + (q-25)^2 * 0.1
-        Roots at q=15 and q=35 (where vmaf_min=95).
-        Validates: Req 13.10
-        """
-        q_root_lower = 15.0
-        q_root_upper = 35.0
-
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=max(0.0, min(100.0, 85.0 + (q - 25.0) ** 2 * 0.1)))
-
-        gran = Decimal('1')
-        s    = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('51'),
-            quality_targets = [QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=95.0)],
-            granularity     = gran,
-        )
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('25'))
-        assert s.best_quality is not None
-        bq         = float(s.best_quality)
-        near_lower = abs(bq - q_root_lower) <= float(gran)
-        near_upper = abs(bq - q_root_upper) <= float(gran)
-        assert near_lower or near_upper, (
-            f'best_quality={s.best_quality} is not within 1 gran of either root '
-            f'({q_root_lower} or {q_root_upper})'
-        )
-
-    def test_quadratic_curve_crossing_zero_min_outside(self) -> None:
-        """Quadratic with minimum outside range: best_quality within 1 gran of the root.
-
-        Normal curve: higher CRF = lower vmaf (fails at high CRF, passes at low CRF).
-        vmaf_min(q) = 100 - (q - 60)^2 * 0.1
-        Minimum at q=60 (outside [0,51]). Monotone decreasing on [0,51].
-        Root where vmaf_min=95: (q-60)^2 = 50 -> q = 60 - sqrt(50) ~ 52.93 -> outside range.
-        Use a shallower slope so root is inside:
-        vmaf_min(q) = 100 - (q - 60)^2 * 0.02
-        Root: (q-60)^2 = 250 -> q = 60 - sqrt(250) ~ 44.2.
-        Validates: Req 13.10
-        """
-        import math as _math
-        q_root = 60.0 - _math.sqrt(250.0)  # ~44.2
-
-        def metrics_fn(q: float) -> TargetedMetrics:
-            return _tm(vmaf_min=max(0.0, min(100.0, 100.0 - (q - 60.0) ** 2 * 0.02)))
-
-        gran = Decimal('1')
-        s    = QualitySearchV3(
-            quality_better  = Decimal('0'),
-            quality_worse   = Decimal('51'),
-            quality_targets = [QualityTarget(identity=MetricStatKey.parse('vmaf-min'), value=95.0)],
-            granularity     = gran,
-        )
-        self._drive_to_exhaustion(s, metrics_fn, Decimal('45'))
-        assert s.best_quality is not None
-        assert abs(float(s.best_quality) - q_root) <= float(gran) * 2, (
-            f'best_quality={s.best_quality} is more than 2 gran from root {q_root:.2f}'
-        )
-
-    # ------------------------------------------------------------------
-    # Additional protocol invariant tests
-    # ------------------------------------------------------------------
-
-    def test_best_targets_met_true_iff_pass_recorded(self) -> None:
-        """best_targets_met is True iff at least one passing attempt was recorded.
-        Validates: Req 9.5, 10.3
-        """
-        s = self._make()
-        s.record(Decimal('30'), self._FAIL_M)
-        assert s.best_targets_met is False
-        s.record(Decimal('15'), self._PASS_M)
-        assert s.best_targets_met is True
-
-    def test_best_metrics_matches_best_quality(self) -> None:
-        """best_metrics is the metrics dict associated with best_quality.
-        Validates: Req 10.5
-        """
-        s = self._make()
-        s.record(Decimal('30'), self._FAIL_M)
-        assert s.best_metrics == self._FAIL_M
-        s.record(Decimal('15'), self._PASS_M)
-        assert s.best_metrics == self._PASS_M
-
-    def test_pass_beats_fail_as_best(self) -> None:
-        """A passing attempt always becomes best over a prior failing attempt.
-        Validates: Req 10.3
-        """
-        s = self._make()
-        s.record(Decimal('30'), self._FAIL_M)
-        s.record(Decimal('15'), self._PASS_M)
-        assert s.best_quality == Decimal('15')
-        assert s.best_targets_met is True
-
-    def test_closer_fail_beats_farther_fail(self) -> None:
-        """Among two failing attempts, the one with higher score (closer to 0) is best.
-        Validates: Req 10.4
-        """
-        s = self._make()
-        s.record(Decimal('30'), _tm(vmaf_min=80.0))   # large deficit
-        s.record(Decimal('20'), _tm(vmaf_min=93.0))   # small deficit, closer to target
-        assert s.best_quality == Decimal('20')
-        assert s.best_targets_met is False
-
-    def test_output_within_bounds(self) -> None:
-        """Every non-None returned value is within [quality_better, quality_worse].
-        Validates: Req 8.5
-        """
-        s         = self._make()
-        current_q = Decimal('25')
-        for _ in range(30):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            assert Decimal('0') <= result <= Decimal('51'), (
-                f'Result {result} is outside [0, 51]'
-            )
-            current_q = result
-
-    def test_output_never_repeats(self) -> None:
-        """record() never returns a quality value that was already tested.
-        Validates: Req 8.4
-        """
-        s         = self._make()
-        tested    : set[Decimal] = set()
-        current_q = Decimal('25')
-        for _ in range(30):
-            tested.add(current_q)
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            assert result not in tested, (
-                f'record() returned already-tested quality {result}'
-            )
-            current_q = result
-
-    def test_output_snapped_to_granularity(self) -> None:
-        """Every non-None returned value is snapped to granularity.
-        Validates: Req 8.1
-        """
-        gran      = Decimal('0.5')
-        s         = self._make(gran='0.5')
-        current_q = Decimal('25')
-        for _ in range(30):
-            result = s.record(current_q, self._FAIL_M)
-            if result is None:
-                break
-            assert result % gran == Decimal('0'), (
-                f'Result {result} is not snapped to granularity {gran}'
-            )
-            current_q = result
-
 
 # ---------------------------------------------------------------------------
 # run_metrics composed command (golden)

@@ -4,6 +4,7 @@
 """
 
 import math
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 import pytest
@@ -11,7 +12,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.models import QualityTarget
-from pyqenc.quality import _score_attempt
+from pyqenc.quality import QualitySearch, _score_attempt
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 # ---------------------------------------------------------------------------
@@ -273,343 +274,270 @@ class TestScoreAttemptSignContract:
         else:
             assert score > 0.0, f"Expected positive (pass, large surplus), got {score}"
 
-
 # ---------------------------------------------------------------------------
-# Shared quality simulation helpers
-# ---------------------------------------------------------------------------
-
-def _linear_vmaf(q: Decimal, slope: float, intercept: float) -> float:
-    """Linear quality model: vmaf = slope * float(q) + intercept."""
-    return slope * float(q) + intercept
-
-
-def _quadratic_vmaf(q: Decimal, a: float, q_sweet: float, peak: float) -> float:
-    """Quadratic (inverted parabola) quality model: vmaf = -a * (q - q_sweet)^2 + peak."""
-    return -a * (float(q) - q_sweet) ** 2 + peak
-
-
-# ---------------------------------------------------------------------------
-# Property 1: QualitySearch convergence
-# Feature: crf-search-refactor, Property 1: QualitySearch convergence
+# Quality search properties over generated metric curves
+# Feature: quality-search (2026-12-05)
 # ---------------------------------------------------------------------------
 
-class TestQualitySearchConvergence:
-    """Property 1: QualitySearch convergence.
-    Validates: Requirements 4.1
+# Every target's value; the generated curves are the metric's signed distance
+# to it at every grid depth
+_SEARCH_TARGETS = {"vmaf-min": 95.0, "psnr-min": 45.0}
+_MAX_SEARCH_ATTEMPTS = 64     # above the largest generated grid: a search that never ends fails here
+_MONOTONE_MINIMUM_CHANGE = 0.6  # per-depth change of a straight curve: well above every acceptance delta
+
+
+def _targets() -> list[QualityTarget]:
+    """The targets of every generated search."""
+    return [
+        QualityTarget(identity=MetricStatKey.parse(key), value=value)
+        for key, value in _SEARCH_TARGETS.items()
+    ]
+
+
+@dataclass
+class _Case:
+    """A generated search: its grid, an optional max step, the start depth and
+    one surplus curve per target.
+
+    A depth counts grid steps from the better endpoint toward the worse one.
     """
 
-    @given(
-        slope   = st.floats(min_value=-3.0, max_value=-0.5,
-                            allow_nan=False, allow_infinity=False),
-        q_cross = st.floats(min_value=5.0, max_value=46.0,
-                            allow_nan=False, allow_infinity=False),
+    steps:      int
+    step:       Decimal
+    origin:     int
+    better_low: bool
+    max_steps:  int | None
+    start:      int
+    curves:     dict[str, list[float]]
+
+    def quality_at(self, depth: int) -> Decimal:
+        """The quality value of a grid *depth*."""
+        index = depth if self.better_low else self.steps - depth
+        return Decimal(self.origin + index) * self.step
+
+    def depth_of(self, quality: Decimal) -> int:
+        """The grid depth of a quality value."""
+        index = int(quality / self.step - self.origin)
+        return index if self.better_low else self.steps - index
+
+    def metrics_at(self, depth: int) -> TargetedMetrics:
+        """The generated metrics at a *depth*: every target's value plus its
+        signed distance to it."""
+        return TargetedMetrics({
+            MetricStatKey.parse(key): value + self.curves[key][depth]
+            for key, value in _SEARCH_TARGETS.items()
+        })
+
+
+@st.composite
+def st_surplus_curve(draw: st.DrawFn, depths: int, monotone: bool) -> list[float]:
+    """A target's signed distance to its value at every depth ``0..depths``.
+
+    A monotone curve is a straight line whose distance shrinks toward the
+    worse endpoint, so the passing depths form one block beside the better
+    endpoint.  A general curve adds a bend, a hump and per-depth noise:
+    plateaus, non-monotone stretches and curves running the wrong way.
+    """
+    if monotone:
+        slope  = draw(st.floats(min_value=_MONOTONE_MINIMUM_CHANGE, max_value=3.0))
+        offset = draw(st.floats(min_value=-1.0, max_value=slope * depths + 1.0))
+        return [offset - slope * depth for depth in range(depths + 1)]
+
+    slope      = draw(st.floats(min_value=-3.0, max_value=3.0))
+    offset     = draw(st.floats(min_value=-8.0, max_value=8.0))
+    bend       = draw(st.floats(min_value=-0.5, max_value=0.5))
+    knee       = draw(st.integers(min_value=0, max_value=depths))
+    amplitude  = draw(st.floats(min_value=0.0, max_value=6.0))
+    center     = draw(st.floats(min_value=-1.0, max_value=depths + 1.0))
+    half_width = draw(st.floats(min_value=0.5, max_value=5.0))
+    noise      = draw(st.floats(min_value=0.0, max_value=1.5))
+    jitter     = [draw(st.floats(min_value=-noise, max_value=noise)) for _ in range(depths + 1)]
+    return [
+        offset - slope * depth
+        + bend * max(0.0, depth - knee)
+        + amplitude * max(0.0, 1.0 - abs(depth - center) / half_width)
+        + jitter[depth]
+        for depth in range(depths + 1)
+    ]
+
+
+@st.composite
+def st_search_case(draw: st.DrawFn, monotone: bool = False) -> _Case:
+    """A search case: a grid of 2 to 25 points, either endpoint as the better
+    one, an optional max step, a start depth and the surplus curves."""
+    steps = draw(st.integers(min_value=1, max_value=24))
+    return _Case(
+        steps      = steps,
+        step       = draw(st.sampled_from([Decimal("0.5"), Decimal("1")])),
+        origin     = draw(st.integers(min_value=-20, max_value=60)),
+        better_low = draw(st.booleans()),
+        max_steps  = draw(st.none() | st.integers(min_value=1, max_value=6)),
+        start      = draw(st.integers(min_value=0, max_value=steps)),
+        curves     = {key: draw(st_surplus_curve(steps, monotone)) for key in _SEARCH_TARGETS},
     )
-    @settings(max_examples=200)
-    @pytest.mark.skip(reason="Known issue: QualitySearch convergence tolerance too tight for edge cases")
-    def test_qualitysearch_converges_on_linear_curve(
-        self,
-        slope:   float,
-        q_cross: float,
-    ) -> None:
-        """QualitySearch converges to within 2 CRF units of the true crossing point on a linear curve.
-
-        # Feature: crf-search-refactor, Property 1: QualitySearch convergence
-        Validates: Requirements 4.1
-        """
-        from pyqenc.quality import QualitySearch
-
-        # intercept chosen so vmaf(q_cross) == 90.0
-        vmaf_target_val = 90.0
-        intercept       = vmaf_target_val - slope * q_cross
-
-        granularity = Decimal("1")
-        target      = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=vmaf_target_val)
-        search      = QualitySearch(
-            quality_better  = Decimal("0"),
-            quality_worse   = Decimal("51"),
-            quality_targets = [target],
-            granularity     = granularity,
-        )
-
-        # Generous attempt bound: ceil(log2(51)) + 5
-        max_allowed = math.ceil(math.log2(51)) + 5
-
-        current_q = Decimal("25")  # start at midpoint
-        while True:
-            vmaf   = _linear_vmaf(current_q, slope, intercept)
-            next_q = search.record(current_q, _tm(vmaf_min=vmaf))
-            if next_q is None:
-                break
-            current_q = next_q
-            assert search.attempts <= max_allowed, (
-                f"QualitySearch did not converge: {search.attempts} attempts > {max_allowed}"
-            )
-
-        # Search must have terminated
-        assert search.best_quality is not None, "Search terminated without recording any attempt"
-
-        # best_quality must be within 3 * granularity of the true crossing point
-        # (3 instead of 2 to account for acceptance_delta=0.5 stopping slightly before exact crossing)
-        tolerance = 3 * float(granularity)
-        assert abs(float(search.best_quality) - q_cross) <= tolerance, (
-            f"best_quality={search.best_quality} is not within {tolerance} of "
-            f"true crossing q_cross={q_cross:.3f} (slope={slope:.3f}, intercept={intercept:.3f})"
-        )
 
 
-# ---------------------------------------------------------------------------
-# Property 2: QualitySearchV2 convergence
-# Feature: crf-search-refactor, Property 2: QualitySearchV2 convergence
-# ---------------------------------------------------------------------------
+def _run(case: _Case) -> tuple[list[int], list[Decimal | None], QualitySearch]:
+    """Drive the search over the case's curve until it is done.
 
-class TestQualitySearchV2Convergence:
-    """Property 2: QualitySearchV2 convergence.
-    Validates: Requirements 4.2
+    Returns the recorded depths, what each ``record()`` call proposed, and the
+    search.
+    """
+    search = QualitySearch(
+        quality_better   = case.quality_at(0),
+        quality_worse    = case.quality_at(case.steps),
+        quality_targets  = _targets(),
+        granularity      = case.step,
+        quality_max_step = None if case.max_steps is None else Decimal(case.max_steps) * case.step,
+    )
+    depths:   list[int]              = []
+    outcomes: list[Decimal | None]  = []
+    depth     = case.start
+    for _ in range(_MAX_SEARCH_ATTEMPTS):
+        proposed = search.record(case.quality_at(depth), case.metrics_at(depth))
+        depths.append(depth)
+        outcomes.append(proposed)
+        if proposed is None:
+            return depths, outcomes, search
+        depth = case.depth_of(proposed)
+    raise AssertionError(f"the search did not finish within {_MAX_SEARCH_ATTEMPTS} attempts")
+
+
+def _passes(case: _Case, depth: int) -> bool:
+    """Whether the attempt at *depth* meets every target."""
+    metrics = case.metrics_at(depth)
+    return all(
+        target.identity.metric.info.deficit(metrics[target.identity], target.value) >= 0.0
+        for target in _targets()
+    )
+
+
+def _score(case: _Case, depth: int) -> float:
+    """The attempt's score by the scorer's contract: the summed normalized
+    deficits of the failing targets, or of all targets when every one passes
+    (``0.0`` once the least surplus is within its acceptance delta)."""
+    metrics    = case.metrics_at(depth)
+    fail_score = pass_score = 0.0
+    any_fail   = False
+    min_surplus, min_delta  = float("inf"), 0.0
+    for target in _targets():
+        info    = target.identity.metric.info
+        deficit = info.deficit(metrics[target.identity], target.value)
+        if deficit < 0.0:
+            fail_score += deficit / info.comparison_range
+            any_fail    = True
+        else:
+            pass_score += deficit / info.comparison_range
+            if deficit < min_surplus:
+                min_surplus, min_delta = deficit, info.acceptance_delta
+    return fail_score or (0.0 if not any_fail and min_surplus <= min_delta else pass_score)
+
+
+def _expected_winner(case: _Case, depths: list[int]) -> int:
+    """The winner's depth by the rule: the early-accepted attempt; otherwise
+    the passing attempt with the smallest score, among equals the one nearest
+    the worse endpoint; otherwise the failing attempt with the highest score,
+    among equals the one nearest the better endpoint."""
+    accepted = [depth for depth in depths if _passes(case, depth) and _score(case, depth) == 0.0]
+    if accepted:
+        return accepted[0]
+    passing = [depth for depth in depths if _passes(case, depth)]
+    if passing:
+        return min(passing, key=lambda depth: (_score(case, depth), -depth))
+    return max(depths, key=lambda depth: (_score(case, depth), -depth))
+
+
+class TestQualitySearchProperties:
+    """Invariants of the quality search over generated metric curves.  Every
+    property goes through ``record()`` and the reported state.
+
+    # Feature: quality-search
     """
 
-    @given(
-        q_sweet = st.floats(min_value=10.0, max_value=40.0,
-                            allow_nan=False, allow_infinity=False),
-        a       = st.floats(min_value=0.05, max_value=0.5,
-                            allow_nan=False, allow_infinity=False),
-    )
-    @settings(max_examples=200)
-    def test_qualitysearchv2_converges_on_quadratic_curve(
-        self,
-        q_sweet: float,
-        a:       float,
-    ) -> None:
-        """QualitySearchV2 finds the efficiency sweet spot within 3 CRF units on a quadratic curve.
+    @given(st_search_case())
+    @settings(deadline=2000)
+    def test_properties_proposals_are_untried_grid_points_within_the_max_step(self, case: _Case) -> None:
+        """Every proposal is a grid point inside the range, never recorded
+        before, and at most one max step from the previous attempt.
 
-        # Feature: crf-search-refactor, Property 2: QualitySearchV2 convergence
-        Validates: Requirements 4.2
+        Bug prevented: an off-grid or repeated proposal (a wasted encode, or a
+        crash in the encoding loop) or a jump over the configured max step.
         """
-        from pyqenc.quality import QualitySearchV2
+        depths, outcomes, _ = _run(case)
 
-        # vmaf(q) = -a * (q - q_sweet)^2 + peak
-        # target = 95.0, peak = 97.0 → two roots where vmaf == 95.0
-        peak            = 97.0
-        target_val      = 95.0
-        vmaf_target_val = target_val
+        for recorded, proposed in zip(depths, outcomes):
+            if proposed is None:
+                continue
+            index = proposed / case.step - case.origin
+            assert index == index.to_integral_value(), f"{proposed} is not a grid point"
+            depth = case.depth_of(proposed)
+            assert 0 <= depth <= case.steps, f"{proposed} lies outside the range"
+            assert depth not in depths[: depths.index(recorded) + 1], f"{proposed} was recorded before"
+            if case.max_steps is not None:
+                assert abs(depth - recorded) <= case.max_steps, f"{proposed} jumps over the max step"
 
-        # The two roots: q = q_sweet ± sqrt((peak - target_val) / a)
-        half_width   = math.sqrt((peak - target_val) / a)
-        # The efficiency sweet spot: highest CRF that still passes (worse quality = more efficient)
-        q_efficiency = q_sweet + half_width
+    @given(st_search_case())
+    @settings(deadline=2000)
+    def test_properties_search_finishes_and_stays_done(self, case: _Case) -> None:
+        """The search finishes in at most one attempt per grid point; from
+        then on every call returns ``None`` and records nothing.
 
-        # Skip if the sweet spot is outside the usable CRF range
-        if q_efficiency > 50.0 or q_efficiency < 1.0:
-            return
-
-        granularity = Decimal("1")
-        target      = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=vmaf_target_val)
-        search      = QualitySearchV2(
-            quality_better  = Decimal("0"),
-            quality_worse   = Decimal("51"),
-            quality_targets = [target],
-            granularity     = granularity,
-        )
-
-        max_allowed = 40
-
-        current_q = Decimal("25")  # start at midpoint
-        while True:
-            vmaf   = _quadratic_vmaf(current_q, a, q_sweet, peak)
-            next_q = search.record(current_q, _tm(vmaf_min=vmaf))
-            if next_q is None:
-                break
-            current_q = next_q
-            assert search.attempts <= max_allowed, (
-                f"QualitySearchV2 did not converge: {search.attempts} attempts > {max_allowed}"
-            )
-
-        # Search must have terminated
-        assert search.best_quality is not None, "Search terminated without recording any attempt"
-
-        # If no passing attempt was found (sweet spot too narrow to hit within the search),
-        # we can only verify termination — skip the convergence quality assertion.
-        if not search.best_targets_met:
-            return
-
-        # The quadratic has two roots where vmaf == target_val:
-        #   q_lower = q_sweet - half_width  (lower CRF, better quality, less efficient)
-        #   q_upper = q_sweet + half_width  (higher CRF, worse quality, more efficient)
-        # The search may converge to either root — both are valid sweet spots.
-        # Assert best_quality is within 3 * granularity of the nearest root.
-        q_lower = q_sweet - half_width
-        dist_to_lower = abs(float(search.best_quality) - q_lower)
-        dist_to_upper = abs(float(search.best_quality) - q_efficiency)
-        dist_to_nearest = min(dist_to_lower, dist_to_upper)
-
-        tolerance = 4 * float(granularity)
-        assert dist_to_nearest <= tolerance, (
-            f"best_quality={search.best_quality} is not within {tolerance} of either root "
-            f"(q_lower={q_lower:.3f}, q_upper={q_efficiency:.3f}) — "
-            f"dist_lower={dist_to_lower:.3f}, dist_upper={dist_to_upper:.3f} "
-            f"(q_sweet={q_sweet:.3f}, a={a:.3f}, half_width={half_width:.3f})"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Property 3: Finality after exhaustion
-# Feature: crf-search-refactor, Property 3: Finality after exhaustion
-# ---------------------------------------------------------------------------
-
-class TestFinalityAfterExhaustion:
-    """Property 3: Finality after exhaustion.
-    Validates: Requirements 4.3
-    """
-
-    @given(
-        impl_idx = st.integers(min_value=0, max_value=1),
-        better   = st.decimals(min_value=Decimal("0"), max_value=Decimal("49"),
-                               places=0, allow_nan=False, allow_infinity=False),
-        span     = st.decimals(min_value=Decimal("2"), max_value=Decimal("51"),
-                               places=0, allow_nan=False, allow_infinity=False),
-        oracle   = st.lists(st.booleans(), min_size=1, max_size=60),
-        extra    = st.lists(st.booleans(), min_size=1, max_size=5),
-    )
-    @settings(max_examples=200)
-    def test_search_finality_after_exhaustion(
-        self,
-        impl_idx: int,
-        better:   Decimal,
-        span:     Decimal,
-        oracle:   list[bool],
-        extra:    list[bool],
-    ) -> None:
-        """Once record() returns None, all subsequent calls also return None.
-
-        # Feature: crf-search-refactor, Property 3: Finality after exhaustion
-        Validates: Requirements 4.3
+        Bug prevented: a search that never ends (the encoding loop spins on
+        the last proposal) or takes an attempt after it is done.
         """
-        from pyqenc.quality import QualitySearch, QualitySearchV2
+        depths, outcomes, search = _run(case)
 
-        worse       = better + span
-        granularity = Decimal("1")
-        target      = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=90.0)
+        assert len(depths) <= case.steps + 1
+        assert outcomes[-1] is None
+        attempts = search.attempts
+        assert search.record(case.quality_at(depths[0]), case.metrics_at(depths[0])) is None
+        assert search.record(case.quality_at(case.steps), case.metrics_at(case.steps)) is None
+        assert search.attempts == attempts
 
-        impls = [QualitySearch, QualitySearchV2]
-        search = impls[impl_idx](
-            quality_better  = better,
-            quality_worse   = worse,
-            quality_targets = [target],
-            granularity     = granularity,
-        )
+    @given(st_search_case())
+    @settings(deadline=2000)
+    def test_properties_winner_follows_the_rule(self, case: _Case) -> None:
+        """The winner is the early-accepted attempt; otherwise the passing
+        attempt with the smallest score, among equals the one nearest the
+        worse endpoint; otherwise the failing attempt with the highest score.
 
-        # Run until exhaustion.
-        current_q = better + span / 2
-        current_q = (current_q / granularity).to_integral_value() * granularity
-
-        exhausted_at = None
-        for idx in range(200):
-            passes  = oracle[idx % len(oracle)]
-            metrics = _tm(vmaf_min=95.0 if passes else 80.0)
-            next_q  = search.record(current_q, metrics)
-            if next_q is None:
-                exhausted_at = search.attempts
-                break
-            current_q = next_q
-
-        assert exhausted_at is not None, "Search did not exhaust within 200 attempts"
-
-        # All post-exhaustion calls must return None.
-        for i, passes in enumerate(extra):
-            metrics = _tm(vmaf_min=95.0 if passes else 80.0)
-            result  = search.record(current_q, metrics)
-            assert result is None, (
-                f"Expected None after exhaustion (call {i+1}), got {result}"
-            )
-            # attempts must NOT increment after exhaustion.
-            assert search.attempts == exhausted_at, (
-                f"attempts incremented after exhaustion: {search.attempts} != {exhausted_at}"
-            )
-
-
-# ---------------------------------------------------------------------------
-# Property 4: Protocol state invariants
-# Feature: crf-search-refactor, Property 4: Protocol state invariants
-# ---------------------------------------------------------------------------
-
-class TestProtocolStateInvariants:
-    """Property 4: Protocol state invariants.
-    Validates: Requirements 5.1–5.5
-    """
-
-    @given(
-        impl_idx = st.integers(min_value=0, max_value=1),
-        better   = st.decimals(min_value=Decimal("0"), max_value=Decimal("49"),
-                               places=0, allow_nan=False, allow_infinity=False),
-        span     = st.decimals(min_value=Decimal("2"), max_value=Decimal("51"),
-                               places=0, allow_nan=False, allow_infinity=False),
-        oracle   = st.lists(st.booleans(), min_size=1, max_size=30),
-    )
-    @settings(max_examples=200)
-    def test_protocol_state_invariants(
-        self,
-        impl_idx: int,
-        better:   Decimal,
-        span:     Decimal,
-        oracle:   list[bool],
-    ) -> None:
-        """Protocol state invariants hold after any sequence of record() calls.
-
-        # Feature: crf-search-refactor, Property 4: Protocol state invariants
-        Validates: Requirements 5.1, 5.2, 5.3, 5.4, 5.5
+        Bug prevented: a passing attempt reported as not meeting the targets,
+        or a winner that is not the best recorded attempt (a larger file at
+        equal quality, or the wrong metrics reported for it).
         """
-        from pyqenc.quality import QualitySearch, QualitySearchV2, _score_attempt
+        depths, _, search = _run(case)
+        winner = _expected_winner(case, depths)
 
-        worse       = better + span
-        granularity = Decimal("1")
-        target      = QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=90.0)
+        assert search.best_quality == case.quality_at(winner)
+        assert search.best_targets_met is _passes(case, winner)
+        assert search.best_metrics is not None
+        assert search.best_metrics == case.metrics_at(winner)
 
-        impls = [QualitySearch, QualitySearchV2]
-        search = impls[impl_idx](
-            quality_better  = better,
-            quality_worse   = worse,
-            quality_targets = [target],
-            granularity     = granularity,
-        )
+    @given(st_search_case(monotone=True))
+    @settings(deadline=2000, max_examples=200)
+    def test_properties_straight_curve_ends_on_its_boundary(self, case: _Case) -> None:
+        """On a straight curve the winner is the passing grid point nearest
+        the worse endpoint; when nothing passes, the better endpoint.
 
-        # Track ground truth alongside the search object.
-        # Note on implementation differences:
-        #   QualitySearch is a bracket algorithm: _better_q = most recent pass,
-        #   _worse_q = most recent fail. best_quality reflects the current bracket
-        #   boundary, not the best-scoring attempt.
-        #   QualitySearchV2 tracks the best-scoring attempt via _best_q.
-        # P4 verifies the shared invariants (5.1, 5.2, 5.5) that hold for both,
-        # plus the stronger best-quality invariants only for QualitySearchV2.
-        any_pass   = False
+        Bug prevented: a winner short of the boundary (a larger file for no
+        quality) or an exhausted search away from the endpoint.
+        """
+        depths, _, search = _run(case)
+        passing = [depth for depth in range(case.steps + 1) if _passes(case, depth)]
 
-        current_q = better + span / 2
-        current_q = (current_q / granularity).to_integral_value() * granularity
+        assert search.best_quality == case.quality_at(max(passing) if passing else 0)
+        assert search.best_targets_met is bool(passing)
+        assert len(depths) <= case.steps + 1
 
-        for i, passes in enumerate(oracle):
-            metrics = _tm(vmaf_min=95.0 if passes else 80.0)
+    @given(st_search_case())
+    @settings(deadline=2000)
+    def test_properties_the_better_endpoint_side_does_not_matter(self, case: _Case) -> None:
+        """The same curve on the same depths gives the same walk whether the
+        better endpoint is the lower or the higher quality value.
 
-            # Compute ground-truth score before recording.
-            score = _score_attempt(metrics, [target])
+        Bug prevented: a step rule written for lower-is-better ranges that
+        walks away from the boundary on bitrate-like codecs.
+        """
+        mirrored = replace(case, better_low=not case.better_low)
 
-            next_q = search.record(current_q, metrics)
-
-            if score >= 0.0:
-                any_pass = True
-
-            # Invariant 5.5: attempts == number of calls made.
-            assert search.attempts == i + 1, (
-                f"attempts={search.attempts} != calls={i + 1}"
-            )
-
-            # Invariant 5.2: after >= 1 call, best_quality is not None.
-            assert search.best_quality is not None, (
-                "best_quality is None after at least one record() call"
-            )
-
-            # Invariant 5.1: best_targets_met iff any pass was recorded.
-            assert search.best_targets_met == any_pass, (
-                f"best_targets_met={search.best_targets_met} but any_pass={any_pass}"
-            )
-
-            if next_q is None:
-                break
-            current_q = next_q
+        assert _run(case)[0] == _run(mirrored)[0]

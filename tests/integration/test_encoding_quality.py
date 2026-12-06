@@ -143,9 +143,9 @@ class TestEncodingQualityWithRealVideo:
         assert evaluator.work_dir == tmp_path
 
 
-class TestEncodeChunkQualitySearchV2Integration:
-    """Integration tests verifying encode_chunk uses QualitySearchV2 and handles cache hits.
-    Validates: Requirements 6.1–6.5, 7.5–7.6, 8.1–8.3
+class TestEncodeChunkQualitySearchIntegration:
+    """Integration tests verifying encode_chunk uses QualitySearch and handles cache hits.
+    Validates: spec 2026-12-05 quality-search, Requirement 1.2
     """
 
     def _make_strategy(self) -> Strategy:
@@ -182,15 +182,18 @@ class TestEncodeChunkQualitySearchV2Integration:
         chunk.end_timestamp   = 5.0
         return cast(VideoStreamChunk, chunk)
 
-    def test_encode_chunk_uses_qualitysearchv2(self, tmp_path: Path) -> None:
-        """encode_chunk instantiates QualitySearchV3 (verified via source inspection)."""
+    def test_encode_chunk_uses_the_quality_search(self, tmp_path: Path) -> None:
+        """encode_chunk instantiates QualitySearch (verified via source inspection).
+
+        Bug prevented: the encoding phase constructing a search class other
+        than the one the quality module defines.
+        """
         import inspect
 
         from pyqenc.phases.encoding import ChunkEncoder
 
         src = inspect.getsource(ChunkEncoder.encode_chunk)
-        assert "QualitySearchV3" in src
-        assert "QualitySearch(" not in src, "encode_chunk must not use legacy QualitySearch directly"
+        assert "QualitySearch(" in src
 
     @pytest.mark.skip(reason="ChunkEncoder constructor signature changed (collector arg added); needs update")
     def test_fully_cached_chunk_returns_reused_true(self, tmp_path: Path) -> None:

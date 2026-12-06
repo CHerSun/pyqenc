@@ -330,34 +330,40 @@ The quality search is fully generic — it works with any codec's quality parame
 ```yaml
 # In config.yaml — example for h265-10bit
 h265-10bit:
-  default_quality: 25
-  quality_range: [0, 51]      # [better_end, worse_end]
+  default_quality: 18.0
+  quality_range: [6.0, 30.0]  # [better_end, worse_end]
   quality_granularity: 0.5    # minimum step
   quality_label: "CRF"        # display label (default)
 ```
 
 The search algorithm always moves toward `quality_range[0]` to improve quality and toward `quality_range[1]` to reduce it (find efficiency). This works for both CRF-style (lower=better) and bitrate-style (higher=better) codecs.
 
-### Search implementations
+### The search
 
-All implement the `QualitySearchBase` ABC:
+`QualitySearch` (`pyqenc/quality.py`) is the one implementation. Every attempt is scored against the targets: `0.0` is early acceptance, a positive score a pass with surplus, a negative score a miss. Attempts live on the granularity grid between the better and the worse endpoint and are handled as integer depths from the better endpoint. After every recorded attempt the search reads its **decision mode** from the records alone and estimates the next point; the proposal is the untried grid point nearest the estimate, never farther than one max step from the last attempt.
 
-| Implementation    | Algorithm          | Notes                                                                        |
-| ----------------- | ------------------ | ---------------------------------------------------------------------------- |
-| `QualitySearch`   | Binary bracket     | Legacy V1; retained for the planned V4 rework, not wired into the pipeline   |
-| `QualitySearchV2` | 3-point sweet-spot | Non-monotonic curve sweet-spot search                                        |
-| `QualitySearchV3` | Linear extrapolation + mid-probe safety net | **Default** (what the encoding phase instantiates); fastest convergence so far |
+| Situation                                                     | Step          | Estimate                                                                                      |
+| ------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------- |
+| One attempt so far                                            | opening step  | Half of the leftover to the endpoint its result points to                                     |
+| A passing attempt with a miss above it (a *bracket*)          | bracket step  | The earliest *crossing* between them, over the targets that fail at the miss                   |
+| Every attempt on one side, the endpoint ahead not recorded    | same-side step | The crossing extrapolated beyond the nearest attempt; the endpoint itself when no target gives one |
+| Every attempt fails, the better endpoint included             | back-step, once | The midpoint between the endpoint and its nearest attempt                                      |
+| Every attempt fails, the best attempt interior (3-point mode) | 3-point step  | The vertex of the parabola through the best attempt and its neighbours; else the midpoint of the larger gap |
 
-V3 extrapolates outward from the best measured point instead of binary-stepping, and when a direction is exhausted without a pass it steps a half-range back (mid-probe) to check for a missed sweet spot. See [Design Decisions](#design-decisions) below.
+A crossing is where a target's straight line through two attempts reaches the target value. Toward the worse endpoint the search follows the nearest crossing — the first target to fail ends the walk; toward the better endpoint the farthest — every target must pass.
+
+The search is done when a passing and a failing attempt are adjacent (the exact boundary), when an endpoint itself has the result that leaves nothing to search, or when no untried grid point is reachable. The winner is the early-accepted attempt; otherwise the passing attempt with the smallest score, among equals the one nearest the worse endpoint; otherwise the best failing attempt, reported with `targets_met: false`.
+
+The measurements behind every choice of the rule are recorded in the [quality search research logbook](quality-search-research.md).
 
 The protocol:
 
 ```python
-def record(quality: Decimal, quality_results: dict[str, float]) -> Decimal | None:
+def record(quality: Decimal, metrics: TargetedMetrics) -> Decimal | None:
     # Returns next quality value to try, or None when done
 ```
 
-`None` means the search is exhausted (either early acceptance or search space collapsed).
+`None` means the search is done — by early acceptance or because no step applies any more — and stays so.
 
 ### Per-chunk encoding loop
 

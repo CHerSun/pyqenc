@@ -52,66 +52,6 @@ Need to check footprints and adjust accordingly for explicitly required values (
 
 ---
 
----
-
-## 51. (HIGH) QualitySearchV3 is outright broken
-
-One of examples - it gets the same values on CRF 12.0 and 11.5 and starts treading back upwards, even though the direction wasn't exhausted and no passing (opposite result) was achieved.
-
-```
-2026-09-28 17:40 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #1: ✘ miss with CRF 18.0 (psnr_min=16.6  psnr_median=44.4  ssim_min=60.2  ssim_median=98.4  vmaf_min=0.0✘ vmaf_median=93.6  vif_min=4.9  vif_median=92.2)
-2026-09-28 17:42 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #2: ✘ miss with CRF 12.0 (psnr_min=16.6  psnr_median=48.8  ssim_min=59.9  ssim_median=99.2  vmaf_min=0.0✘ vmaf_median=96.1  vif_min=4.9  vif_median=96.2)
-2026-09-28 17:44 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #3: ✘ miss with CRF 11.5 (psnr_min=16.6  psnr_median=48.8  ssim_min=59.9  ssim_median=99.2  vmaf_min=0.0✘ vmaf_median=96.1  vif_min=4.9  vif_median=96.2)
-2026-09-28 17:46 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #4: ✘ miss with CRF 15.0 (psnr_min=16.6  psnr_median=46.7  ssim_min=60.0  ssim_median=98.9  vmaf_min=0.0✘ vmaf_median=95.2  vif_min=4.9  vif_median=94.5)
-2026-09-28 17:49 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #5: ✘ miss with CRF 13.5 (psnr_min=16.6  psnr_median=47.2  ssim_min=60.0  ssim_median=99.0  vmaf_min=0.0✘ vmaf_median=95.4  vif_min=4.9  vif_median=94.9)
-2026-09-28 17:51 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #6: ✘ miss with CRF 13.0 (psnr_min=16.6  psnr_median=48.1  ssim_min=60.0  ssim_median=99.1  vmaf_min=0.0✘ vmaf_median=95.8  vif_min=4.9  vif_median=95.6)
-2026-09-28 17:54 [[96mINFO[0m] 👊 ｟ultrafast+h265-anime ｠ 00꞉05꞉49․140-00꞉06꞉32․601 attempt #7: ✘ miss with CRF 12.5 (psnr_min=16.6  psnr_median=48.1  ssim_min=60.0  ssim_median=99.1  vmaf_min=0.0✘ vmaf_median=95.8  vif_min=4.9  vif_median=95.6)
-```
-
-We need to rework this again and make a v4:
-
-- We need to merge V2 and V3 ideas
-- Basic idea is the same as it was in V2 - by default we work in 2-point mode, reducing the window range for quality, until we converge - either left or right side. And at some point we go for 3-way attempt to find sweet spot - question is when.
-- Idea from V3 with allowing extrapolation outside the range - holds, but we probably need to add a min step - half of leftover range to that side. Min - and extrapolation - are for the same reason, to make initial steps larger, until we find a breaking point or exhaust search range.
-- Idea from V3 that if we reached boundary without success and need to do 1 binary step back - holds. If we go too fast - we could miss a sweet spot. But this only applies to moving towars higher quality (i.e. all attempts failed yet). For going towards worse quality we DO NOT CARE about sweet spot at all - we reduce quality as long as it still passes our metrics.
-- Criterias for 3-way sweet spot change:
-    - When go towards lower quality (i.e. we do have a success already) - continue as 2-point up to any point until we reach boundary or get a miss.
-    - 3 way activates only when we do NOT have a success (not once) + reached the highest quality boundary + made a step back. This is the only way to activate 3-way. But needs 1 extra condition - best matching point (a failure still) is in the middle, i.e. we have 2 other points with worse score.
-
-Scoring, points selection, extrapolation - all look working in v3. Just conditions are wrong. And the code is too complex, I believe it could be simplified.
-
-One note worth attention in example above are points CRF 12.0 and CRF 11.5 - they get absolutely the same score. This ruins the line slope and can't really use 3-way algorithm there. Need to think how to work with that. Maybe dedup such points during 3-point selection (i.e. try picking next point in that direction till it differs from middle point, where middle point is the best score (Failing)?)? Not sure, but this happens quite often (often binary-identical files).
-
-I also want your take on search algorithm:
-
-- we have starting point and range to explore
-- encoding is heavy-weight, so we need to minimize number of steps
-- we need to pick attempt with optimal score
-   - optimal score currently is the closest to 0, but positive score is better then negative score.
-- quality must be granular (respecting quality granularity)
-- duplicate quality must never be seen for the same attempt
-- purpose is to select least size output (normally - size is directly related to quality value), while matching the score; with minimal possible number of steps
-- a fast exit on miniscule difference is acceptable
-- there could be cases, where we never reach wanted targets - in this case we should find the best scoring quality value (could be non-linear; like a quadratic / polynomic curve, but considering we have limited points (3-4 max normally) we can't really find its true form)
-- one extra note to consider - after the first attemp we do have multiple points and measurements.
-
-Current V3 search normally converges in ~4.1 attempts.
-Old V2 search converged normally in ~3.8 attempts, but had problems with attempts where we never reach a passing score (binary convergence is too slow for this case, like 8-10 attempts there).
-I belive a value of ~3.5 is possible for convergence. This directly affects speed of the pipeline, as each encode is very costly.
-
-Extra thoughts:
-
-- 1 point - just move in the opposite direction based on pass/fail - half range (binary) to that direction sentinel (if not clamped by max step).
-- 2 points or more, all same side - our purpose is to reach a breaking point as soon as possible. Try to reach sentinel as fast as possible? or do outside-of-the-range extrapolation from known points (but not less then half range left)
-- 3 points or more, all fail, sentinel reached - check for sweet spot (half-range back to nearest point)
-- 3 points or more, all fail, back-step check done - try to pick 3 points (best score + neighbors with differing scores) - if possible - search for sweet spot by binary splitting largest range (without duplication of already tested points)
-- 2 points or more, both sides (pass and fail) - we try to narrow down - interpolate (ideally from both sides) - try next - narrow down range with new point, keep going until fast exit or new point impossible (range narrowed to granularity).
-- best score = positive, closer to 0 (smaller) or equal score but with lower quality knob (smaller size)
-- if all passing or all fail - round to increase step (outwards) - we need to find boundary fast.
-- step from passing and step from failure - they make different steps (pass often jumping back too far; like 18 - miss, 12 - pass, 17.5 jump). We need to review algorithm skew OR use both (this is for 2-points mode, where we have both boundaries and can calculate from both ends).
-
----
-
 ## 52. h264 codec private data differs between winning encoding attempts
 
 h264 uses a single instance of codec private data. If it differs between chunks' winning attempts - h264 video cannot be merged and played later, unlike h265 or av1, which have local copies in blocks.
@@ -226,16 +166,6 @@ See also 76, 130.
 
 ---
 
-## 78. (HIGH) QualityPoint sentinel/measured split — refactor with the V4 spec — needs thinking
-
-2026-10-02: QualityPoint overloads one class for two concepts — a measured attempt (metrics dict) and an untested boundary marker (metrics=None, is_sentinel, fake score=0 that also means "winner"). Split into `QualityBoundary(q)` (sentinel) and a measured `QualityPoint(q, score, metrics: dict)` with metrics REQUIRED. Kills: metrics | None, is_sentinel, the `not self.is_sentinel` clauses in is_pass/is_fail/is_winner, the score=0 overload, and the narrowing asserts. Blast radius is quality.py only (17 is_sentinel checks + 8 sentinel constructions; no direct test usage). Do it as part of the QualitySearch V4 spec so the new algorithm builds on the clean record type.
-
-Part of effort of design through types.
-
-See also 51.
-
----
-
 ## 82. Research: multi-metric quality scoring/evaluation — joint paper review for possible improvements
 
 Born from the fixed-quality mode design discussion (2026-10-02). In fixed mode the optimization phase loses its "targets met -> compare sizes" assumption (knob pinned, strategies sit at different actual quality levels), so cross-strategy judging needs a defensible multi-metric story. Current working direction: anchor-relative deltas (size-winner strategy as reference) + Pareto dominance pruning, no composite scalar. This item collects sources for a dedicated joint research pass over the papers.
@@ -339,7 +269,7 @@ Why it looks good:
 
 What it costs / needs first:
 
-- The scheduler rework itself: per-chunk search (§51) unchanged — this changes attempt ORDER, parallelism shape, and the global stop condition.
+- The scheduler rework itself: per-chunk search unchanged — this changes attempt ORDER, parallelism shape, and the global stop condition.
 - Merge-on-current-best: "materialize as is" requires merging every chunk's current winner (wave 1 guarantees one attempt per chunk — no gaps); re-merging as winners change composes with the §86/§100/§101 invalidation work.
 - Total encodes do NOT shrink by themselves (a wave = one attempt for that chunk, same count as depth-first) — the count win comes from warm-starts   and probe seeding, not from the wave structure.
 
@@ -1205,7 +1135,71 @@ also gated behind flags. Probably available from both merge phase and from expli
 
 ---
 
-## Last known = 175
+## 176. (HIGH) A dry run deletes `chunking.yaml` when the configured minimum scene length differs
+
+Found 2026-12-02 while preparing the QualitySearch V4 benchmark, on a scratch copy of a finished run directory (the original was untouched).
+
+**Reproduce:** a work directory holding a valid `chunking.yaml` with `min_scene_length` 24 (the runs of 2026-11-18 – 11-24), current config `chunking.min_scene_length: 15` (`pyqenc/default_config.yaml:16`), then any dry run — the CLI default without `--execute` (`pyqenc/cli.py:183`), or an api call with `dry_run=True`. Log: `Chunking minimum scene length changed (24→15 frames) — re-detecting boundaries`; afterwards `chunking.yaml` is gone from disk.
+
+**Cause:** `Phase.run()` executes `_invalidate()` unconditionally (`pyqenc/phase.py:533`) before the dry-run branch (`pyqenc/phase.py:552`), and `ChunkingPhase._invalidate()` unlinks the sidecar on the params-changed path with no dry-run guard (`pyqenc/phases/chunking.py:255`; the identity-mismatch unlink at `:246` is guarded by `--force`). `docs/architecture.md` documents that template order. The api contract promises the opposite: `dry_run: Report only — no files written.` (`pyqenc/api.py:227` and every public wrapper).
+
+**Consequence:** a preview run permanently discards the persisted boundaries; the next real run re-detects chunking and everything downstream invalidates, although the user asked for a report only.
+
+**Exposure elsewhere (not yet surveyed for dry-run safety):** `_invalidate()` hooks that touch disk — extraction (`shutil.rmtree(extracted_dir)`), merge (`rmtree(merged_dir)`, `unlink(merge.yaml)`, `mkdir`), probe (`unlink(probe.yaml)`), audio (`mkdir`). The confirmed case is the chunking one; the others need their guards checked.
+
+**Expected:** a dry run performs no invalidation side effects — it reports what WOULD be invalidated. Design question: make `_invalidate()` side-effect-free under `dry_run=True` (returning the intended effects so the preview still says "chunking: re-detection needed"), or split it into a plan step and an apply step.
+
+---
+
+## 177. Early acceptance stops one granularity step short of the boundary (0.07–0.4 % of the file)
+
+Found 2026-12-02 in the QualitySearch V4 benchmark: x265 ultrafast, CRF 6–30 step 0.5, the 11 standard targets, two sources — test1 complete (108 chunks) and a 135-chunk stratified sample of test2.
+
+**Mechanism:** a point is accepted as soon as every target passes and the least-proficit surplus is within its acceptance delta (`pyqenc/quality.py:348`). The search's predicted point lands inside that band and stops, although the next step toward the worse edge passes too and is smaller.
+
+**Evidence (x265, V4 search; V3 shows the same pattern):** every case is exactly one step below the boundary.
+
+| source | chunk | accepted | boundary | binding target | surplus at accepted | delta | size left on the table |
+|---|---|---|---|---|---|---|---|
+| test1 | 00꞉00꞉55․305-00꞉00꞉58․517 | 14.0 | 14.5 | ssim-median | 0.058 | 0.07 | 168 KiB, 16.6 % of the chunk |
+| test1 | 00꞉05꞉04․429-00꞉05꞉06․139 | 10.0 | 10.5 | vmaf-p10 | 0.036 | 0.15 | 159 KiB, 12.9 % |
+| test1 | 00꞉05꞉49․140-00꞉05꞉53․478 | 15.5 | 16.0 | vmaf-p10 | 0.089 | 0.15 | 20 KiB, 6.6 % |
+| test2 | 00꞉04꞉11․833-00꞉04꞉29․583 | 10.0 | 10.5 | vif-min | 0.241 | 0.25 | 2304 KiB, 8.1 % |
+| test2 | 01꞉19꞉51․542-01꞉20꞉12․208 | 14.0 | 14.5 | vmaf-p10 | 0.117 | 0.15 | 717 KiB, 8.4 % |
+| test2 | 01꞉27꞉22․500-01꞉27꞉29․750 | 11.0 | 11.5 | vif-min | 0.083 | 0.25 | 664 KiB, 7.3 % |
+| test2 | 00꞉50꞉08․500-00꞉50꞉11․917 | 14.5 | 15.0 | vif-median | 0.208 | 0.25 | 179 KiB, 10.7 % |
+| test2 | 00꞉04꞉10․333-00꞉04꞉11․833 | 9.0 | 9.5 | vif-min | 0.141 | 0.25 | 226 KiB, 10.0 % |
+| test2 | 01꞉00꞉05․042-01꞉00꞉06․667 | 9.0 | 9.5 | vmaf-p10 | 0.017 | 0.15 | 285 KiB, 5.7 % |
+| test2 | 00꞉00꞉36․667-00꞉00꞉42․500 | 16.0 | 16.5 | vmaf-p10 | 0.123 | 0.15 | 133 KiB, 8.0 % |
+| test2 | 01꞉17꞉53․417-01꞉17꞉55․042 | 18.0 | 18.5 | vif-min | 0.160 | 0.25 | 28 KiB, 5.7 % |
+
+Relative to the whole video: test1 0.34 MiB of 474 MiB (3 of 101 chunks) = **0.07 %**; test2 sample 4.4 MiB of 1159 MiB (8 of 115) = **0.38 %**. NVENC h265 (120 chunks): the boundary is higher in 26 cases, but adjacent CQ steps give bit-identical files except two chunks (0.64 MiB = 0.14 %), both three steps inside on vmaf-min in the non-linear low-CQ region.
+
+**Assessment against the deltas' intent:** the deltas are sized at about the median per-step change of each metric (`pyqenc/quality_metrics.py:393-448`; vmaf 0.15 "≈ p50 of the per-0.5-step change", "≤ 2×p25 keeps the worst-case accept inside two steps") — one step, not the half step remembered. With these deltas the band spans a full step on these chunks. Halving them would have let the search continue to the boundary in 7 of the 11 cases (surplus at the accepted point above half the delta): one extra attempt on about 6 % of chunks for about 0.3 % of the file.
+
+**Open:** whether to reduce the deltas, and to what — half, or a step-relative measure. The deltas belong to the metrics + scorer, not to the search, so this is deliberately outside the V4 rework; a sweep costs few encodes because the benchmark's measured points are reusable.
+
+---
+
+## 178. AV1 profile for crispness preservation
+
+A research/experiment on a short test for high profile targets reaching with av1 tuned profile. av1 often lacks on crispness side. Need to find a way to better preserve grain / edges.
+
+---
+
+## 179. Steering docs and CONTRIBUTING still name the Python 3.14 line after the 3.15 migration
+
+2026-12-06: `pyproject.toml` requires `>=3.15` and `.python-version` is `3.15` (the 0.41.0 migration), but `.kiro/steering/code-style.md` ("Targeting Python>=3.14 syntax. Interpreter pinned via `.python-version` (3.14.x line, not 3.15)"), `.kiro/steering/dependencies.md` ("Targeting Python>=3.14") and `CONTRIBUTING.md` ("Python 3.14+") still describe the 3.14 line — `code-style.md` states the opposite of the pinned interpreter.
+
+---
+
+## 180. (HIGH) A dry run deletes the winners of strategies that are not selected
+
+2026-12-06: a dry run (`pyqenc video <source> --work-dir <dir> --strategies "h265+ultrafast"`, no `-y`) on a work directory whose `encoded/` held the winners of other strategies logged, for each of them, `encoded/<strategy> is orphaned (strategy is no longer selected) — pruning its winners.`, and the directories were gone afterwards — while the same run ended with `✔ Video processing completed (no new files created)`. Cause: the encoding phase's winner-layer curation (`pyqenc/phases/encoding.py`, the `shutil.rmtree(strategy_dir, ignore_errors=True)` under the "is orphaned" branch) runs on recovery without a dry-run guard. Same family as 176: a preview must change nothing on disk.
+
+---
+
+## Last known = 180
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
