@@ -1,17 +1,17 @@
 """
 Quality measurement and quality adjustment for the encoding pipeline.
 
-This module provides quality measurement against targets and quality search
-algorithms for iterative encoding optimization.
+This module provides quality measurement against targets and the quality
+search for iterative encoding optimization.
 """
 # CHerSun 2026
 
 import logging
-from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
+from typing import ClassVar
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
 from pyqenc.models import CropParams, QualityTarget, join_filter_chain
@@ -253,7 +253,7 @@ class QualityMeasurement:
     """The measured facts of one quality measurement (no verdict — Req 51-53).
 
     Verdicts are decisions computed live from ``metrics`` against whatever
-    reference the caller holds (e.g. :meth:`QualitySearchBase.failed_targets`);
+    reference the caller holds (e.g. :meth:`QualitySearch.failed_targets`);
     nothing here compares against foreign state.
 
     Attributes:
@@ -351,128 +351,42 @@ def _score_attempt(
 
 
 # ---------------------------------------------------------------------------
-# QualityPoint and range helpers
+# Quality search
 # ---------------------------------------------------------------------------
 
-@dataclass
-class QualityPoint:
-    """A single recorded quality attempt with its score and metrics.
+@dataclass(frozen=True)
+class _Attempt:
+    """One recorded attempt of a quality search.
 
     Attributes:
-        q:       Quality value of this point.
-        score:   Composite score. 0 = winner (targets met within delta) or sentinel.
-                 Positive = pass (targets met, surplus > delta). Negative = fail.
-        metrics: The targeted metric subset, or ``None`` for sentinel points.
+        metrics: The attempt's targeted metric subset, already normalized.
+        score:   The composite score from ``_score_attempt``: positive when
+                 every target passes, negative when one fails.
     """
 
-    q:       Decimal
+    metrics: TargetedMetrics
     score:   float
-    metrics: TargetedMetrics | None
-
-    @property
-    def is_sentinel(self) -> bool:
-        """``True`` when this point represents an untested boundary."""
-        return self.metrics is None
-
-    @property
-    def is_pass(self) -> bool:
-        """``True`` when this point passed all targets (score >= 0, not sentinel)."""
-        return self.score >= 0 and not self.is_sentinel
-
-    @property
-    def is_fail(self) -> bool:
-        """``True`` when this point failed at least one target (score < 0, not sentinel)."""
-        return self.score < 0 and not self.is_sentinel
-
-    @property
-    def is_winner(self) -> bool:
-        """``True`` when this point is an early-acceptance winner (score == 0, not sentinel)."""
-        return self.score == 0 and not self.is_sentinel
 
 
-def _clamp_to_range(
-    q:            Decimal,
-    granularity:  Decimal,
-    worse_point:  QualityPoint,
-    better_point: QualityPoint,
-) -> Decimal | None:
-    """Clamp *q* to the given range. Respects granularity and sentinels.
+class QualitySearch:
+    """The per-chunk quality search: walks a codec's quality range attempt by
+    attempt toward the winner.
 
-    Returns ``None`` when no interior point exists (range collapsed).
-    """
-    lower = min(better_point.q, worse_point.q)
-    upper = max(better_point.q, worse_point.q)
-    lo = (
-        lower
-        if (better_point.is_sentinel and lower == better_point.q)
-        or (worse_point.is_sentinel and lower == worse_point.q)
-        else lower + granularity
-    )
-    hi = (
-        upper
-        if (better_point.is_sentinel and upper == better_point.q)
-        or (worse_point.is_sentinel and upper == worse_point.q)
-        else upper - granularity
-    )
-    if lo > hi:
-        return None
-    return max(lo, min(hi, q))
+    Attempts live on the granularity grid between the better and the worse
+    endpoint and are handled as integer depths from the better endpoint (a
+    larger depth is a lower quality).  After every recorded attempt the search
+    decides its mode from the records alone and estimates the next point:
 
+    - 2-point mode — a bracket step between a passing and a failing attempt
+      (the earliest target crossing), a same-side step (a crossing
+      extrapolated beyond the nearest attempt), or the single back-step once
+      the better endpoint itself has failed;
+    - 3-point mode — every attempt fails and the best attempt is interior:
+      the 3-point step from the best attempt and its two neighbours.
 
-def _compute_proportional_candidate(
-    target:      QualityTarget | None,
-    pass_point:  QualityPoint,
-    fail_point:  QualityPoint,
-    clamp_range: bool = True,
-) -> float | None:
-    """Return interpolation fraction t for *target* metric value, or ``None`` for fallback.
-
-    When ``clamp_range=True``, returns ``None`` if ``t`` is outside ``[0, 1]``.
-    When ``clamp_range=False``, returns ``t`` as-is (allows extrapolation).
-    """
-    # No metrics? Fallback via None for other options - externally managed.
-    if target is None:
-        return None
-    pass_metrics = pass_point.metrics
-    fail_metrics = fail_point.metrics
-    if pass_metrics is None or fail_metrics is None:
-        return None    # sentinel boundary — an untested side
-
-    # Get actual metric values.
-    pass_val = pass_metrics.get(target.identity)
-    fail_val = fail_metrics.get(target.identity)
-    if pass_val is None or fail_val is None:
-        logger.warning(
-            "QualitySearch: missing metric %s for pass=%s fail=%s.",
-            target.identity.sidecar_key(), pass_point.q, fail_point.q,
-        )
-        return None
-
-    # Compute interpolation fraction.
-    info   = target.identity.metric.info
-    d_pass = info.deficit(pass_val, target.value)
-    d_fail = info.deficit(fail_val, target.value)
-    span   = d_pass - d_fail
-    if abs(span) < 1e-9:  # Avoid division by zero
-        return None
-    t = d_pass / span
-
-    return t if not clamp_range or 0.0 <= t <= 1.0 else None
-
-
-# ---------------------------------------------------------------------------
-# QualitySearchBase — abstract base class for all quality search implementations
-# ---------------------------------------------------------------------------
-
-class QualitySearchBase(ABC):
-    """Abstract base class for all quality search implementations.
-
-    Owns the shared constructor (with validation), config fields, exhaustion flag,
-    and all protected helper methods used by subclasses.
-
-    Constructor raises ``ValueError`` only if ``granularity <= 0``.
-    ``quality_better == quality_worse`` is valid and results in a single-point
-    search: the first ``record()`` call records the result and returns ``None``.
+    A proposal is always an untried grid point inside the range, never farther
+    than one max step from the last attempt.  ``record()`` returns ``None``
+    once the search is done and keeps doing so.
 
     Args:
         quality_better:   Better-quality boundary (codec range start, e.g. CRF 0).
@@ -485,6 +399,21 @@ class QualitySearchBase(ABC):
         ValueError: If ``granularity <= 0``.
     """
 
+    _TOWARD_WORSE:          ClassVar[int]   = 1
+    """Depth sign of a step toward the worse endpoint."""
+    _TOWARD_BETTER:         ClassVar[int]   = -1
+    """Depth sign of a step toward the better endpoint."""
+    _BETTER_ENDPOINT_DEPTH: ClassVar[int]   = 0
+    """The depth of the better endpoint, the origin the depths are counted from."""
+    _ONE_STEP:              ClassVar[int]   = 1
+    """One granularity step: two adjacent attempts, a single gap."""
+    _THREE_POINT_ATTEMPTS:  ClassVar[int]   = 3
+    """Recorded attempts a decision from three points needs at least."""
+    _HALF:                  ClassVar[float] = 0.5
+    """Half of the leftover (opening step) and of a distance (midpoints)."""
+    _VERTEX_TOLERANCE:      ClassVar[float] = 0.5
+    """Distance in steps within which a parabola vertex is the best attempt itself."""
+
     def __init__(
         self,
         quality_better:   Decimal,
@@ -496,87 +425,110 @@ class QualitySearchBase(ABC):
         if granularity <= 0:
             raise ValueError(f"granularity must be > 0, got {granularity}")
 
-        self._quality_targets:  list[QualityTarget] = quality_targets
-        self._granularity:      Decimal             = granularity
-        self._quality_max_step: Decimal | None      = quality_max_step
-        self._quality_better:   Decimal             = quality_better
-        self._quality_worse:    Decimal             = quality_worse
-        self._exhausted:        bool                = False
+        self._targets:           list[QualityTarget] = list(quality_targets)
+        self._granularity:       Decimal             = granularity
+        self._lower_endpoint:    Decimal             = min(quality_better, quality_worse)
+        self._worse_depth:       int                 = self._index_of(max(quality_better, quality_worse))
+        self._better_index:      int                 = self._index_of(quality_better)
+        self._depth_sign:        int                 = (
+            self._TOWARD_WORSE
+            if self._index_of(quality_worse) >= self._better_index
+            else self._TOWARD_BETTER
+        )
+        self._max_steps:         int | None          = (
+            None if quality_max_step is None
+            else max(
+                self._ONE_STEP,
+                int((quality_max_step / granularity).to_integral_value(rounding=ROUND_FLOOR)),
+            )
+        )
+        self._attempts_by_depth: dict[int, _Attempt] = {}
+        self._accepted_depth:    int | None          = None
+        self._back_step_taken:   bool                = False
+        self._finished:          bool                = False
 
     # ------------------------------------------------------------------
-    # Abstract contract
+    # Recording and reported state
     # ------------------------------------------------------------------
 
-    @property
-    @abstractmethod
-    def attempts(self) -> int:
-        """Total number of ``record()`` calls made so far."""
-        ...
-
-    @property
-    @abstractmethod
-    def best_quality(self) -> Decimal | None:
-        """Best quality value found so far.
-
-        Best-efficiency passing value if any pass exists, otherwise the
-        best-fail value (highest score, i.e. closest to zero).
-        ``None`` before any ``record()`` call.
-        """
-        ...
-
-    @property
-    @abstractmethod
-    def best_metrics(self) -> TargetedMetrics | None:
-        """Targeted metrics associated with ``best_quality``.
-        ``None`` before any ``record()`` call.
-        """
-        ...
-
-    @property
-    @abstractmethod
-    def best_targets_met(self) -> bool:
-        """``True`` iff ``best_quality`` corresponds to a passing attempt."""
-        ...
-
-    @abstractmethod
     def record(self, quality: Decimal, metrics: TargetedMetrics) -> Decimal | None:
-        """Record one attempt result and return the next quality value to try.
+        """Record one attempt and return the next quality to try.
 
-        Updates internal state with the result of encoding at *quality*.
-        Returns the next quality value to try, or ``None`` when the search
-        is exhausted or the current result is accepted as final.
-
-        Once ``None`` is returned, all subsequent calls must also return ``None``
-        without mutating state.
+        The attempt is scored against the targets and kept.  ``None`` comes
+        back when the attempt is early-accepted (score ``0.0``) or when no
+        step applies any more; from then on every call returns ``None`` and
+        records nothing.
 
         Args:
-            quality: Quality value used for this attempt.
+            quality: Quality value used for this attempt: a grid point of
+                     the range that was not recorded before.
             metrics: The attempt's targeted metric subset.
 
         Returns:
-            Next quality value (quantized ``Decimal``), or ``None``.
-        """
-        ...
-
-    # ------------------------------------------------------------------
-    # Protected helpers — available to all subclasses
-    # ------------------------------------------------------------------
-
-    def _score(self, metrics: TargetedMetrics) -> float:
-        """Compute a signed composite score for an attempt.
-
-        Delegates to the module-level ``_score_attempt`` with ``self._quality_targets``.
-
-        Args:
-            metrics: The attempt's targeted metric subset.
-
-        Returns:
-            Signed float score (0 = winner, positive = pass, negative = fail).
+            Next quality value (quantized ``Decimal``), or ``None`` when the
+            search is done.
 
         Raises:
-            ValueError: If any target identity is absent from *metrics*.
+            ValueError:      If a target's metric-statistic pair is absent
+                             from *metrics*; nothing is recorded then.
+            AssertionError:  If *quality* is already recorded, is not a grid
+                             point or lies outside the range.
         """
-        return _score_attempt(metrics, self._quality_targets)
+        if self._finished:
+            return None
+
+        depth = self._depth_of(quality)
+        assert self._BETTER_ENDPOINT_DEPTH <= depth <= self._worse_depth, (
+            f"quality {quality} lies outside the quality range"
+        )
+        assert depth not in self._attempts_by_depth, f"quality {quality} was already recorded"
+        try:
+            score = _score_attempt(metrics, self._targets)
+        except ValueError as error:
+            raise ValueError(f"QualitySearch: quality {quality}: {error}") from error
+
+        self._attempts_by_depth[depth] = _Attempt(metrics, score)
+        if score == 0.0:
+            self._accepted_depth = depth
+            self._finished       = True
+            logger.debug("QualitySearch: early acceptance at quality %s", quality)
+            return None
+
+        next_quality = self._next_quality()
+        if next_quality is None:
+            self._finished = True
+        return next_quality
+
+    @property
+    def attempts(self) -> int:
+        """Total number of ``record()`` calls that recorded an attempt."""
+        return len(self._attempts_by_depth)
+
+    @property
+    def best_quality(self) -> Decimal | None:
+        """The winner's quality, or ``None`` before any ``record()`` call.
+
+        The winner is the early-accepted attempt; otherwise the passing
+        attempt with the smallest score, among equals the one nearest the
+        worse endpoint; otherwise the best failing attempt.
+        """
+        best_depth = self._best_depth()
+        return None if best_depth is None else self._quality_at(best_depth)
+
+    @property
+    def best_metrics(self) -> TargetedMetrics | None:
+        """Targeted metrics associated with ``best_quality``.
+
+        ``None`` before any ``record()`` call.
+        """
+        best_depth = self._best_depth()
+        return None if best_depth is None else self._attempts_by_depth[best_depth].metrics
+
+    @property
+    def best_targets_met(self) -> bool:
+        """``True`` when the winner passes every target."""
+        best_depth = self._best_depth()
+        return best_depth is not None and self._attempts_by_depth[best_depth].score >= 0.0
 
     @staticmethod
     def find_worst_target(
@@ -645,1114 +597,418 @@ class QualitySearchBase(ABC):
                 failed.append(target)
         return failed
 
-    def _next_or_exhaust(
-        self,
-        next_q:    Decimal | None,
-        attempted: dict[Decimal, QualityPoint],
-    ) -> Decimal | None:
-        """Return *next_q* if valid and not already attempted; exhaust otherwise.
+    # ------------------------------------------------------------------
+    # Point selection
+    # ------------------------------------------------------------------
 
-        Sets ``self._exhausted = True`` and returns ``None`` when *next_q* is
-        ``None`` or already present in *attempted*.
+    def _next_quality(self) -> Decimal | None:
+        """The next quality by decision mode, or ``None`` when the search is done."""
+        passing_depths = [
+            depth for depth, attempt in self._attempts_by_depth.items() if attempt.score > 0.0
+        ]
+        if passing_depths:
+            return self._step_from_passing(passing_depths)
+
+        # Every attempt fails: walk toward the better endpoint until it is recorded.
+        if self._BETTER_ENDPOINT_DEPTH not in self._attempts_by_depth:
+            return self._same_side_step(self._TOWARD_BETTER)
+        if self._in_three_point_mode():
+            return self._three_point_step()
+        # 2-point mode with the better endpoint recorded: the one back-step, then done.
+        if self._back_step_taken:
+            logger.debug("QualitySearch: done — every attempt fails and the back-step was taken")
+            return None
+        self._back_step_taken = True
+        return self._back_step()
+
+    def _step_from_passing(self, passing_depths: list[int]) -> Decimal | None:
+        """The next quality while at least one attempt passes.
+
+        A bracket step toward the nearest failing attempt above the best
+        passing one, a same-side step toward the worse endpoint while no
+        attempt fails above it, or ``None``.
 
         Args:
-            next_q:    Candidate next quality value, or ``None``.
-            attempted: Dict of already-recorded quality values.
-
-        Returns:
-            *next_q* if usable, otherwise ``None``.
+            passing_depths: Depths of the recorded passing attempts.
         """
-        if next_q is None or next_q in attempted:
-            self._exhausted = True
-            return None
-        return next_q
-
-    def _finalize_q(
-        self,
-        raw_q:        Decimal,
-        from_q:       Decimal,
-        worse_point:  QualityPoint,
-        better_point: QualityPoint,
-    ) -> Decimal | None:
-        """Apply the full post-processing pipeline to a raw candidate quality value.
-
-        Pipeline (in order):
-        1. Max-step clamp: if ``self._quality_max_step`` is set, clamp *raw_q* to
-           within ``+/-quality_max_step`` of *from_q*.
-        2. Granularity snap: round to nearest granularity step using ``ROUND_HALF_EVEN``.
-        3. Range clamp: call ``_clamp_to_range`` — sentinel-aware, returns ``None``
-           if no valid interior point exists.
-
-        Does **not** set ``self._exhausted`` — the caller is responsible.
-
-        Args:
-            raw_q:        Raw candidate quality value before post-processing.
-            from_q:       Reference quality value for max-step clamping.
-            worse_point:  Worse-quality boundary point (may be sentinel).
-            better_point: Better-quality boundary point (may be sentinel).
-
-        Returns:
-            Finalized ``Decimal``, or ``None`` if the range is exhausted.
-        """
-        # Step 1: max-step clamp
-        if self._quality_max_step is not None:
-            step = raw_q - from_q
-            if abs(step) > self._quality_max_step:
-                raw_q = from_q + (self._quality_max_step if step > 0 else -self._quality_max_step)
-
-        # Step 2: granularity snap
-        snapped = (raw_q / self._granularity).to_integral_value(ROUND_HALF_EVEN) * self._granularity
-        snapped = snapped.quantize(self._granularity)
-
-        # Step 3: range clamp
-        return _clamp_to_range(snapped, self._granularity, worse_point, better_point)
-
-    def _compute_next_quality(
-        self,
-        new_point:    QualityPoint,
-        worse_point:  QualityPoint,
-        better_point: QualityPoint,
-    ) -> Decimal | None:
-        """Compute the next quality value via proportional estimation.
-
-        Tries candidates in order:
-        1. Primary proportional: worst target from *new_point* metrics.
-        2. Reverse proportional: worst target from the opposite boundary metrics.
-        3. Binary midpoint (t = 0.5).
-
-        Always calls ``_compute_proportional_candidate`` without range clamping
-        (``clamp_range=False``), so ``t`` outside ``[0, 1]`` is allowed.
-        When points are on opposite sides the projection naturally lands between
-        them; when same-side it extrapolates outward.
-
-        Calls ``_finalize_q(raw_q, new_point.q, worse_point, better_point)`` for
-        the final value.  Returns ``None`` when ``_finalize_q`` returns ``None``
-        (range exhausted); the caller is responsible for setting ``self._exhausted``.
-
-        Args:
-            new_point:    The most recently recorded point.
-            worse_point:  Worse-quality boundary (may be sentinel or tested point).
-            better_point: Better-quality boundary (may be sentinel or tested point).
-
-        Returns:
-            Next quality value, or ``None`` if the range is exhausted.
-        """
-        q_span = worse_point.q - better_point.q
-
-        # Determine worst target from current result and from opposite boundary.
-        opposite_metrics = worse_point.metrics if new_point.is_pass else better_point.metrics
-        opp_worst        = self.find_worst_target(opposite_metrics, self._quality_targets) if opposite_metrics else None
-        opp_target       = opp_worst[0] if opp_worst is not None else None
-
-        assert new_point.metrics is not None, "attempted points carry measured metrics"
-        found_worst  = self.find_worst_target(new_point.metrics, self._quality_targets)
-        worst_target = found_worst[0] if found_worst is not None else None
-
-        # Build candidates list: primary proportional, reverse proportional, binary.
-        candidates: list[tuple[float | None, str]] = []
-        if worst_target is not None:
-            candidates.append((
-                _compute_proportional_candidate(worst_target, better_point, worse_point, clamp_range=False),
-                f"primary worst={worst_target.identity.sidecar_key()}",
-            ))
-        if opp_target is not None:
-            candidates.append((
-                _compute_proportional_candidate(opp_target, better_point, worse_point, clamp_range=False),
-                f"reverse worst={opp_target.identity.sidecar_key()}",
-            ))
-        candidates.append((0.5, "binary"))
-
-        # Pick first non-None candidate.
-        t_chosen, label = next((c for c in candidates if c[0] is not None), (0.5, "binary-fallback"))
-        raw_q = better_point.q + Decimal(str(t_chosen)) * q_span
-
-        result = self._finalize_q(raw_q, new_point.q, worse_point, better_point)
-
-        _pad = len(str(max(abs(better_point.q), abs(worse_point.q)).quantize(self._granularity)))
-        logger.debug(
-            "_compute_next_quality [%s]: better=%s worse=%s t=%.3f raw=%s -> %s",
-            label,
-            str(better_point.q).rjust(_pad),
-            str(worse_point.q).rjust(_pad),
-            t_chosen,
-            str(raw_q.quantize(self._granularity)).rjust(_pad),
-            str(result).rjust(_pad) if result is not None else "None (exhausted)",
-        )
-
-        return result
-
-
-# ---------------------------------------------------------------------------
-# QualitySearch — proportional interpolation algorithm (V1)
-#
-# V1/V2 are unused by the pipeline (V3 is the active search); kept as
-# reference for the planned V4 rework (TODO §51).
-# ---------------------------------------------------------------------------
-
-class QualitySearch(QualitySearchBase):
-    """Quality search using proportional interpolation.
-
-    Direction-agnostic: uses ``quality_better``/``quality_worse`` instead of
-    assuming lower=better.
-
-    When ``quality_better == quality_worse``, the first ``record()`` call
-    records the result and returns ``None`` (single fixed quality value).
-
-    Args:
-        quality_better:   Better-quality boundary (codec range start).
-        quality_worse:    Worse-quality boundary (codec range end).
-        quality_targets:  Quality targets to meet.
-        granularity:      Step size as a ``Decimal``.
-        quality_max_step: Optional maximum absolute step size per iteration.
-
-    Raises:
-        ValueError: If ``granularity <= 0``.
-    """
-
-    def __init__(
-        self,
-        quality_better:   Decimal,
-        quality_worse:    Decimal,
-        quality_targets:  list[QualityTarget],
-        granularity:      Decimal,
-        quality_max_step: Decimal | None = None,
-    ) -> None:
-        super().__init__(quality_better, quality_worse, quality_targets, granularity, quality_max_step)
-
-        self._attempts: int = 0
-
-        # Higher-quality point (lower CRF, higher VBR)
-        self._better_point = QualityPoint(quality_better, 0, None)
-
-        # Lower-quality point (higher CRF, lower VBR)
-        self._worse_point = QualityPoint(quality_worse, 0, None)
-
-        # Best attempt regardless of pass/fail (for best_quality fallback)
-        self._best_point: QualityPoint | None = None
-
-    # ------------------------------------------------------------------
-    # Protocol properties
-    # ------------------------------------------------------------------
-
-    @property
-    def attempts(self) -> int:
-        """Total number of ``record()`` calls made so far."""
-        return self._attempts
-
-    @property
-    def best_quality(self) -> Decimal | None:
-        """Best quality found: passing value if any pass, else best-fail value."""
-        if not self._better_point.is_sentinel:
-            return self._better_point.q
-        if self._best_point is not None:
-            return self._best_point.q
-        return None
-
-    @property
-    def best_metrics(self) -> TargetedMetrics | None:
-        """Targeted metrics associated with ``best_quality``."""
-        if not self._better_point.is_sentinel:
-            return self._better_point.metrics
-        if self._best_point is not None:
-            return self._best_point.metrics
-        return None
-
-    @property
-    def best_targets_met(self) -> bool:
-        """``True`` if at least one passing attempt was recorded."""
-        return not self._better_point.is_sentinel
-
-    # ------------------------------------------------------------------
-    # record()
-    # ------------------------------------------------------------------
-
-    def record(self, quality: Decimal, metrics: TargetedMetrics) -> Decimal | None:
-        """Record one attempt and return the next quality value to try.
-
-        Args:
-            quality:         Quality value used for this attempt.
-            metrics: The attempt's targeted metric subset.
-
-        Returns:
-            Next quality value (quantized ``Decimal``), or ``None`` when exhausted.
-        """
-        if self._exhausted:
-            return None
-
-        self._attempts += 1
-
-        try:
-            new_point = QualityPoint(quality, self._score(metrics), metrics)
-        except ValueError:
-            raise ValueError(f"QualitySearch: missing metric key for quality={quality}")
-
-        # Early acceptance: score == 0 means targets met within acceptance_delta.
-        if new_point.is_winner:
-            self._middle_point = new_point
-            self._exhausted    = True
-            logger.debug("QualitySearch: early acceptance at quality=%s", quality)
-            return None
-
-        # Update the bracket
-        if new_point.is_pass:
-            self._better_point = new_point
-        else:
-            self._worse_point = new_point
-            # Track best-fail for best_quality fallback
-            if self._best_point is None or new_point.score > self._best_point.score:
-                self._best_point = new_point
-
-        # Exhaustion check 1: bracket collapsed to <= granularity (normal case).
-        if (
-            not (self._better_point.is_sentinel or self._worse_point.is_sentinel)
-            and abs(self._better_point.q - self._worse_point.q) <= self._granularity
-        ):
-            self._exhausted = True
-            return None
-
-        # Exhaustion check 2: all-fail — fail bracket reached quality_better boundary.
-        if (
-            self._better_point.is_sentinel
-            and not self._worse_point.is_sentinel
-            and self._worse_point.q == self._better_point.q
-        ):
-            self._exhausted = True
-            return None
-
-        # Exhaustion check 3: all-pass — pass bracket reached quality_worse boundary.
-        if (
-            self._worse_point.is_sentinel
-            and not self._better_point.is_sentinel
-            and self._better_point.q == self._worse_point.q
-        ):
-            self._exhausted = True
-            return None
-
-        result = self._compute_next_quality(new_point, self._worse_point, self._better_point)
-        if result is None:
-            self._exhausted = True
-        return result
-
-
-# ---------------------------------------------------------------------------
-# QualitySearchV2 — 3-point sweet-spot algorithm
-# ---------------------------------------------------------------------------
-
-class QualitySearchV2(QualitySearchBase):
-    """Quality search using the 3-point sweet-spot algorithm.
-
-    Tracks three anchor points — pass sentinel, best, and fail sentinel — and
-    converges by repeatedly halving the larger of the two active ranges:
-
-    - Range A: ``[_pass_q ... _best_q]``  (between pass sentinel and best)
-    - Range B: ``[_best_q ... _fail_q]``  (between best and fail sentinel)
-
-    **Phase 1 — all-failing** (``_pass_metrics is None``):
-    Searches toward ``quality_better`` until a result scores *worse* than the
-    current best, at which point that result becomes the pass sentinel and the
-    algorithm transitions to 3-point mode.
-
-    **Phase 1 — all-passing** (``_fail_metrics is None``):
-    Searches toward ``quality_worse`` until a result scores *worse* than the
-    current best, at which point that result becomes the fail sentinel and the
-    algorithm transitions to 3-point mode.
-
-    **Phase 2 — 3-point mode** (both sentinels have real metrics):
-    Picks the midpoint of the larger range each iteration.  A new best
-    promotes/demotes the surrounding sentinels; a non-best tightens the
-    appropriate sentinel.  Terminates when both ranges collapse to <= granularity.
-
-    Direction-agnostic: works for CRF (lower=better) and VBR (higher=better)
-    by using ``abs()`` for range sizes and ``min/max`` for boundary checks.
-
-    When ``quality_better == quality_worse``, the first ``record()`` call
-    records the result and returns ``None`` (single fixed quality value).
-
-    Args:
-        quality_better:   Better-quality boundary (codec range start).
-        quality_worse:    Worse-quality boundary (codec range end).
-        quality_targets:  Quality targets to meet.
-        granularity:      Step size as a ``Decimal``.
-        quality_max_step: Optional maximum absolute step size per iteration.
-
-    Raises:
-        ValueError: If ``granularity <= 0``.
-    """
-
-    def __init__(
-        self,
-        quality_better:   Decimal,
-        quality_worse:    Decimal,
-        quality_targets:  list[QualityTarget],
-        granularity:      Decimal,
-        quality_max_step: Decimal | None = None,
-    ) -> None:
-        super().__init__(quality_better, quality_worse, quality_targets, granularity, quality_max_step)
-
-        self._best_score_point: QualityPoint | None = None
-
-        # Inclusive limits (sentinels)
-        self._upper: QualityPoint = QualityPoint(quality_better, 0, None)
-        self._lower: QualityPoint = QualityPoint(quality_worse,  0, None)
-
-        # Real attempts made
-        self._attempted_points: dict[Decimal, QualityPoint] = {}
-
-    # ------------------------------------------------------------------
-    # Protocol properties
-    # ------------------------------------------------------------------
-
-    @property
-    def attempts(self) -> int:
-        """Total number of ``record()`` calls made so far."""
-        return len(self._attempted_points)
-
-    @property
-    def best_quality(self) -> Decimal | None:
-        """Best quality found: best-efficiency passing value if any pass, else best-fail value."""
-        if self._best_score_point:
-            return self._best_score_point.q
-        return None
-
-    @property
-    def best_metrics(self) -> TargetedMetrics | None:
-        """Targeted metrics associated with ``best_quality``."""
-        if self._best_score_point:
-            return self._best_score_point.metrics
-        return None
-
-    @property
-    def best_targets_met(self) -> bool:
-        """``True`` if at least one passing attempt was recorded."""
-        return self._best_score_point is not None and self._best_score_point.score >= 0
-
-    # ------------------------------------------------------------------
-    # record()
-    # ------------------------------------------------------------------
-
-    def record(self, quality: Decimal, metrics: TargetedMetrics) -> Decimal | None:
-        """Record one attempt and return the next quality value to try.
-
-        Implements the 3-point sweet-spot state machine.  Returns ``None``
-        when the search is exhausted or the current result is accepted as final.
-
-        Args:
-            quality:         Quality value used for this attempt.
-            metrics: The attempt's targeted metric subset.
-
-        Returns:
-            Next quality value (quantized ``Decimal``), or ``None`` when exhausted.
-        """
-        try:
-            new_point = QualityPoint(quality, self._score(metrics), metrics)
-        except ValueError:
-            raise ValueError(f"QualitySearchV2: missing metric key for quality={quality}")
-
-        if self._exhausted:
-            return None
-
-        # Save the new point
-        self._attempted_points[quality] = new_point
-
-        # Winner: early acceptance
-        if new_point.is_winner:
-            self._best_score_point = new_point
-            self._exhausted        = True
-            return None
-
-        # Update best score point:
-        # - no best yet
-        # - new pass beats any fail
-        # - new pass with lower score (closer to 0) beats current pass
-        # - new fail with higher score (closer to 0) beats current fail
-        if (
-            not self._best_score_point
-            or (new_point.is_pass and self._best_score_point.is_fail)
-            or (new_point.is_pass and new_point.score < self._best_score_point.score)
-            or (new_point.is_fail and new_point.score > self._best_score_point.score)
-        ):
-            self._best_score_point = new_point
-
-        # On the first attempt: go binary toward the relevant boundary
-        if self.attempts == 1:
-            if new_point.is_pass:
-                return self._next_or_exhaust(
-                    self._compute_next_quality(new_point, self._lower, new_point),
-                    self._attempted_points,
+        passing_depth = max(passing_depths)
+        failing_above = [
+            depth for depth, attempt in self._attempts_by_depth.items()
+            if depth > passing_depth and attempt.score < 0.0
+        ]
+        if failing_above:
+            failing_depth = min(failing_above)
+            if failing_depth - passing_depth <= self._ONE_STEP:
+                logger.debug(
+                    "QualitySearch: done — %s passes and %s fails on adjacent grid points",
+                    self._quality_at(passing_depth), self._quality_at(failing_depth),
                 )
-            return self._next_or_exhaust(
-                self._compute_next_quality(new_point, new_point, self._upper),
-                self._attempted_points,
-            )
+                return None
+            return self._bracket_step(passing_depth, failing_depth)
 
-        # NO `NEW_POINT` BELOW THIS POINT — only the best point and its adjacent points
+        if self._worse_depth in self._attempts_by_depth:
+            logger.debug("QualitySearch: done — the worse endpoint itself passes")
+            return None
+        return self._same_side_step(self._TOWARD_WORSE)
 
-        # Sort quality values so that higher quality comes first.
-        sorted_q = sorted(
-            self._attempted_points.keys(),
-            reverse=self._upper.q > self._lower.q,
+    def _in_three_point_mode(self) -> bool:
+        """Whether at least three attempts are recorded and the best one is not the
+        better endpoint — read while every attempt fails and the better endpoint
+        is recorded."""
+        best_depth = self._best_depth()
+        return (
+            best_depth is not None
+            and best_depth != self._BETTER_ENDPOINT_DEPTH
+            and len(self._attempts_by_depth) >= self._THREE_POINT_ATTEMPTS
         )
 
-        # Simplest case: there's a passing attempt and a failing attempt — narrow them down.
-        first_failing_q = next((q for q in sorted_q if self._attempted_points[q].is_fail), None)
-        last_passing_q  = next((q for q in reversed(sorted_q) if self._attempted_points[q].is_pass), None)
-        if first_failing_q is not None and last_passing_q is not None:
-            fail_p = self._attempted_points[first_failing_q]
-            pass_p = self._attempted_points[last_passing_q]
-            return self._next_or_exhaust(
-                self._compute_next_quality(fail_p, fail_p, pass_p),
-                self._attempted_points,
-            )
+    def _bracket_step(self, passing_depth: int, failing_depth: int) -> Decimal | None:
+        """The bracket step.
 
-        # Find adjacent points to the best scoring point.
-        best_p       = self._best_score_point
-        best_q_index = sorted_q.index(best_p.q)
+        The untried grid point between a passing and a failing attempt nearest
+        the earliest crossing: among the targets that fail at the failing
+        attempt, the crossing nearest the passing one.
 
-        # Still doing outward search — binary only: proportional steps often
-        # lose the sweet-point curve shape and never reach 3-point mode.
-        if best_p.is_fail and best_q_index == 0:
-            return self._next_or_exhaust(
-                self._compute_next_quality(
-                    best_p, best_p,
-                    self._attempted_points.get(self._upper.q, self._upper),
-                ),
-                self._attempted_points,
-            )
-        if best_p.is_pass and best_q_index == len(sorted_q) - 1:
-            return self._next_or_exhaust(
-                self._compute_next_quality(
-                    best_p,
-                    self._attempted_points.get(self._lower.q, self._lower),
-                    best_p,
-                ),
-                self._attempted_points,
-            )
+        Args:
+            passing_depth: Depth of the passing attempt.
+            failing_depth: Depth of the failing attempt above it.
 
-        # Outward search exhausted but not yet 3-point — proportional between 2 points.
-        # Shouldn't be triggered often (the 2-point check above usually handles it).
-        if best_p.is_pass and best_q_index == 0:
-            return self._next_or_exhaust(
-                self._compute_next_quality(best_p, self._attempted_points[sorted_q[1]], best_p),
-                self._attempted_points,
-            )
-        if best_p.is_fail and best_q_index == len(sorted_q) - 1:
-            return self._next_or_exhaust(
-                self._compute_next_quality(best_p, best_p, self._attempted_points[sorted_q[-2]]),
-                self._attempted_points,
-            )
+        Returns:
+            Next quality value, or ``None`` when no grid point is reachable.
+        """
+        passing_metrics = self._attempts_by_depth[passing_depth].metrics
+        failing_metrics  = self._attempts_by_depth[failing_depth].metrics
+        crossings: list[tuple[float, QualityTarget]] = []
+        for target in self._targets:
+            info            = target.identity.metric.info
+            surplus_at_pass = info.deficit(passing_metrics[target.identity], target.value)
+            deficit_at_fail = info.deficit(failing_metrics[target.identity], target.value)
+            if deficit_at_fail >= 0.0:
+                continue    # this target passes at the failing attempt too
+            crossings.append((
+                passing_depth
+                + (surplus_at_pass / (surplus_at_pass - deficit_at_fail))
+                * (failing_depth - passing_depth),
+                target,
+            ))
+        assert crossings, "a failing attempt has at least one target below its value"
 
-        # 3-point decision:
-        # - if there's a pass/fail pair — pick that range and do proportional search
-        # - if all same side — sweet-spot search: take larger range and do binary steps
-        adjacent_points   = [self._attempted_points[q] for q in sorted_q[best_q_index - 1:best_q_index + 2]]
-        any_adjacent_pass = any(p.is_pass for p in adjacent_points)
-        any_adjacent_fail = any(p.is_fail for p in adjacent_points)
+        crossing, crossing_target = min(
+            crossings, key=lambda item: abs(item[0] - passing_depth)
+        )
+        next_quality = self._propose(crossing, passing_depth, failing_depth)
+        logger.debug(
+            "QualitySearch: bracket step between %s (pass) and %s (miss): "
+            "earliest crossing %.2f (%s) -> %s",
+            self._quality_at(passing_depth), self._quality_at(failing_depth),
+            self._estimated_quality(crossing), crossing_target.identity.sidecar_key(), next_quality,
+        )
+        return next_quality
 
-        if any_adjacent_pass and any_adjacent_fail:
-            # Prefer lower-quality range to reduce output file size
-            if adjacent_points[0].is_fail != adjacent_points[1].is_fail:
-                return self._next_or_exhaust(
-                    self._compute_next_quality(best_p, adjacent_points[1], adjacent_points[0]),
-                    self._attempted_points,
+    def _same_side_step(self, direction: int) -> Decimal | None:
+        """The same-side step toward the endpoint in *direction*.
+
+        Called while that endpoint is not recorded and no attempt of the
+        other side lies beyond the attempts of this side.  With a single
+        attempt (the opening step) the estimate is half of the leftover, at
+        least one step.  With two or more it is the crossing extrapolated
+        beyond the nearest attempt — the nearest crossing toward the worse
+        endpoint, where the first failing target ends the walk; the farthest
+        toward the better endpoint, where every target must pass.  A flat or
+        reversed curve gives no crossing: the endpoint itself is the estimate.
+
+        Args:
+            direction: ``_TOWARD_WORSE`` or ``_TOWARD_BETTER``.
+
+        Returns:
+            Next quality value, or ``None`` when no grid point is reachable.
+        """
+        toward_worse  = direction == self._TOWARD_WORSE
+        edge_depth    = self._worse_depth if toward_worse else self._BETTER_ENDPOINT_DEPTH
+        side_depths   = sorted(
+            (depth for depth, attempt in self._attempts_by_depth.items()
+             if (attempt.score > 0.0) == toward_worse),
+            key = lambda depth: -direction * depth,    # nearest the endpoint first
+        )
+        nearest_depth = side_depths[0]
+        leftover      = (edge_depth - nearest_depth) * direction
+        opening       = len(side_depths) == 1
+        crossing      = (
+            None if opening
+            else self._crossing_beyond(
+                side_depths[1], nearest_depth, farthest=not toward_worse,
+            )
+        )
+        if crossing is not None:
+            estimate = crossing
+            reason   = f"crossing {self._estimated_quality(crossing):.2f}"
+        elif opening:
+            estimate = nearest_depth + direction * max(
+                self._ONE_STEP, min(leftover, leftover * self._HALF),
+            )
+            reason   = "half of the leftover"
+        else:
+            estimate = nearest_depth + direction * leftover
+            reason   = "no usable crossing, the endpoint itself"
+
+        next_quality = self._propose(
+            estimate, min(nearest_depth, edge_depth), max(nearest_depth, edge_depth),
+        )
+        logger.debug(
+            "QualitySearch: %s step toward the %s endpoint from %s: %s -> %s",
+            "opening" if opening else "same-side",
+            "worse" if toward_worse else "better",
+            self._quality_at(nearest_depth), reason, next_quality,
+        )
+        return next_quality
+
+    def _crossing_beyond(
+        self,
+        previous_depth: int,
+        nearest_depth:  int,
+        *,
+        farthest:       bool,
+    ) -> float | None:
+        """The crossing of a straight line through two same-side attempts, extended
+        beyond the nearest one.
+
+        Every target whose signed distance to its value has the same sign at
+        both attempts and lies nearer to zero at the nearest one votes.
+
+        Args:
+            previous_depth: The farther attempt from the endpoint walked to.
+            nearest_depth:  The nearer one; the crossing lies beyond it.
+            farthest:       Whether to return the crossing farthest from the
+                            nearest attempt (toward the better endpoint) rather
+                            than the nearest one.
+
+        Returns:
+            The crossing's depth, or ``None`` when no target gives one.
+        """
+        previous_metrics = self._attempts_by_depth[previous_depth].metrics
+        nearest_metrics  = self._attempts_by_depth[nearest_depth].metrics
+        crossing_depths: list[float] = []
+        for target in self._targets:
+            info             = target.identity.metric.info
+            previous_deficit = info.deficit(previous_metrics[target.identity], target.value)
+            nearest_deficit  = info.deficit(nearest_metrics[target.identity], target.value)
+            span             = previous_deficit - nearest_deficit
+            if span == 0.0:
+                continue
+            crossing_fraction = previous_deficit / span
+            if crossing_fraction <= 1.0:
+                continue    # the crossing does not lie beyond the nearest attempt
+            crossing_depths.append(
+                previous_depth + crossing_fraction * (nearest_depth - previous_depth)
+            )
+        if not crossing_depths:
+            return None
+        if farthest:
+            return max(crossing_depths, key=lambda crossing: abs(crossing - nearest_depth))
+        return min(crossing_depths, key=lambda crossing: abs(crossing - nearest_depth))
+
+    def _back_step(self) -> Decimal | None:
+        """The back-step: the untried grid point nearest the midpoint between the
+        better endpoint and its nearest recorded attempt.
+
+        Returns:
+            Next quality value, or ``None`` when the better endpoint is the
+            only recorded attempt or no grid point is reachable.
+        """
+        inner_depths = [
+            depth for depth in self._attempts_by_depth if depth > self._BETTER_ENDPOINT_DEPTH
+        ]
+        if not inner_depths:
+            logger.debug(
+                "QualitySearch: done — the better endpoint is the only attempt and it fails",
+            )
+            return None
+
+        nearest_depth = min(inner_depths)
+        next_quality  = self._propose(
+            nearest_depth * self._HALF, self._BETTER_ENDPOINT_DEPTH, nearest_depth,
+        )
+        logger.debug(
+            "QualitySearch: back-step: midpoint between %s and %s -> %s",
+            self._quality_at(self._BETTER_ENDPOINT_DEPTH),
+            self._quality_at(nearest_depth), next_quality,
+        )
+        return next_quality
+
+    def _three_point_step(self) -> Decimal | None:
+        """The 3-point step: from the best failing attempt and its two neighbours.
+
+        The parabola vertex while the parabola through the three scores is
+        concave; otherwise the midpoint of the larger gap beside the best
+        attempt, the gap toward the better endpoint when the gaps are equal.
+
+        Returns:
+            Next quality value, or ``None`` when the search is done: no
+            recorded attempt on one side of the best, both gaps single steps,
+            the vertex at the best attempt, or no grid point reachable.
+        """
+        best_depth   = self._best_depth()
+        assert best_depth is not None, "3-point mode holds three recorded attempts"
+        lower_depths = [depth for depth in self._attempts_by_depth if depth < best_depth]
+        upper_depths = [depth for depth in self._attempts_by_depth if depth > best_depth]
+        if not lower_depths or not upper_depths:
+            logger.debug(
+                "QualitySearch: done — the best failing attempt has no recorded neighbour on one side",
+            )
+            return None
+        lower_depth, upper_depth = max(lower_depths), min(upper_depths)
+        if upper_depth - lower_depth <= 2 * self._ONE_STEP:
+            logger.debug("QualitySearch: done — both gaps beside the best attempt are single steps")
+            return None
+
+        attempts     = self._attempts_by_depth
+        lower_score  = attempts[lower_depth].score
+        best_score   = attempts[best_depth].score
+        upper_score  = attempts[upper_depth].score
+        left_gap, right_gap = best_depth - lower_depth, upper_depth - best_depth
+        left_slope          = (best_score - lower_score) / left_gap
+        curvature           = (
+            (upper_score - best_score) / right_gap - left_slope
+        ) / (upper_depth - lower_depth)
+        if curvature < 0.0:    # concave: the parabola has a maximum
+            vertex = (lower_depth + best_depth) * self._HALF - left_slope / (2 * curvature)
+            if abs(vertex - best_depth) < self._VERTEX_TOLERANCE:
+                logger.debug("QualitySearch: done — the parabola vertex is at the best attempt")
+                return None
+            if lower_depth < vertex < upper_depth:
+                next_quality = self._propose(vertex, lower_depth, upper_depth)
+                logger.debug(
+                    "QualitySearch: 3-point step on %s, %s, %s: parabola vertex %.2f -> %s",
+                    self._quality_at(lower_depth), self._quality_at(best_depth),
+                    self._quality_at(upper_depth),
+                    self._estimated_quality(vertex), next_quality,
                 )
-            return self._next_or_exhaust(
-                self._compute_next_quality(best_p, adjacent_points[2], adjacent_points[1]),
-                self._attempted_points,
+                return next_quality
+
+        if left_gap >= right_gap:
+            gap_from, gap_to = lower_depth, best_depth
+        else:
+            gap_from, gap_to = best_depth, upper_depth
+        next_quality = self._propose((gap_from + gap_to) * self._HALF, gap_from, gap_to)
+        logger.debug(
+            "QualitySearch: 3-point step on %s, %s, %s: the larger gap %s..%s -> %s",
+            self._quality_at(lower_depth), self._quality_at(best_depth),
+            self._quality_at(upper_depth),
+            self._quality_at(gap_from), self._quality_at(gap_to), next_quality,
+        )
+        return next_quality
+
+    def _propose(self, estimate: float, depth_from: int, depth_to: int) -> Decimal | None:
+        """The untried grid point of ``[depth_from, depth_to]`` nearest *estimate*,
+        among equals the one nearer the worse endpoint, within one max step of
+        the last recorded attempt.
+
+        When the interval holds no such point, the nearest untried point of
+        the max-step window is taken instead.
+
+        Args:
+            estimate:    The estimated depth.
+            depth_from:  Lower bound of the interval.
+            depth_to:    Upper bound of the interval.
+
+        Returns:
+            Next quality value, or ``None`` when no grid point is reachable.
+        """
+        candidates = [
+            depth for depth in range(depth_from, depth_to + 1)
+            if depth not in self._attempts_by_depth and self._within_max_step(depth)
+        ]
+        if not candidates:
+            candidates = [
+                depth for depth in self._max_step_window()
+                if depth not in self._attempts_by_depth
+            ]
+        if not candidates:
+            logger.debug("QualitySearch: done — no untried grid point is reachable")
+            return None
+        return self._quality_at(
+            min(candidates, key=lambda depth: (abs(depth - estimate), -depth))
+        )
+
+    # ------------------------------------------------------------------
+    # The grid
+    # ------------------------------------------------------------------
+
+    def _index_of(self, quality: Decimal) -> int:
+        """The grid index of *quality* counted from the lower endpoint (the nearest step)."""
+        return int(
+            ((quality - self._lower_endpoint) / self._granularity).to_integral_value()
+        )
+
+    def _depth_of(self, quality: Decimal) -> int:
+        """The depth of a recorded *quality*: its grid index counted from the better
+        endpoint, signed toward the worse one.
+
+        Asserts that *quality* is a grid point: the encoding loop records only
+        what the search proposed.
+        """
+        steps = (quality - self._lower_endpoint) / self._granularity
+        assert steps == steps.to_integral_value(), (
+            f"quality {quality} is not a grid point of granularity {self._granularity}"
+        )
+        return (int(steps) - self._better_index) * self._depth_sign
+
+    def _quality_at(self, depth: int) -> Decimal:
+        """The quality value of a grid *depth*."""
+        index = self._better_index + depth * self._depth_sign
+        return (self._lower_endpoint + index * self._granularity).quantize(self._granularity)
+
+    def _estimated_quality(self, estimate: float) -> float:
+        """An estimated depth as a quality value, for the log lines."""
+        return float(self._lower_endpoint) + (
+            self._better_index + estimate * self._depth_sign
+        ) * float(self._granularity)
+
+    def _best_depth(self) -> int | None:
+        """The winner's depth, or ``None`` before any ``record()`` call.
+
+        The early-accepted attempt; otherwise the passing attempt with the
+        smallest score, among equals the one nearest the worse endpoint;
+        otherwise the failing attempt with the highest score, among equals
+        the one nearest the better endpoint.
+        """
+        if self._accepted_depth is not None:
+            return self._accepted_depth
+        passing_depths = [
+            depth for depth, attempt in self._attempts_by_depth.items() if attempt.score > 0.0
+        ]
+        if passing_depths:
+            return min(
+                passing_depths,
+                key=lambda depth: (self._attempts_by_depth[depth].score, -depth),
             )
-
-        # All 3 points same side — binary sweet-spot search on the larger sub-range
-        range_1_len = adjacent_points[1].q - adjacent_points[0].q
-        range_2_len = adjacent_points[2].q - adjacent_points[1].q
-        if abs(range_1_len) > abs(range_2_len):
-            return self._next_or_exhaust(
-                self._compute_next_quality(best_p, adjacent_points[1], adjacent_points[0]),
-                self._attempted_points,
-            )
-        return self._next_or_exhaust(
-            self._compute_next_quality(best_p, adjacent_points[2], adjacent_points[1]),
-            self._attempted_points,
-        )
-
-
-
-# ---------------------------------------------------------------------------
-# QualitySearchV3 — linear extrapolation with midpoint-probe safety net
-# ---------------------------------------------------------------------------
-
-class QualitySearchV3(QualitySearchBase):
-    """Quality search using linear extrapolation with a midpoint-probe safety net.
-
-    Given two same-side points, projects where the quality curve crosses zero
-    and jumps directly there — O(1) steps on a monotonic linear curve.  When
-    the outward direction is exhausted (boundary tested, both points still on
-    the same side), one midpoint probe runs before declaring full exhaustion.
-
-    When ``quality_better == quality_worse``, the first ``record()`` call
-    records the result and returns ``None`` (single fixed quality value).
-
-    Args:
-        quality_better:   Better-quality boundary (codec range start, e.g. CRF 0).
-        quality_worse:    Worse-quality boundary (codec range end, e.g. CRF 51).
-        quality_targets:  Quality targets to meet.
-        granularity:      Minimum step size as a ``Decimal``.  Must be > 0.
-        quality_max_step: Optional maximum absolute step size per ``record()`` call.
-
-    Raises:
-        ValueError: If ``granularity <= 0``.
-    """
-
-    def __init__(
-        self,
-        quality_better:   Decimal,
-        quality_worse:    Decimal,
-        quality_targets:  list[QualityTarget],
-        granularity:      Decimal,
-        quality_max_step: Decimal | None = None,
-    ) -> None:
-        super().__init__(quality_better, quality_worse, quality_targets, granularity, quality_max_step)
-
-        self._attempted_points:    dict[Decimal, QualityPoint] = {}
-        self._best_score_point:    QualityPoint | None         = None
-        self._midpoint_probe_flag: bool                        = False
-
-    # ------------------------------------------------------------------
-    # Protocol properties
-    # ------------------------------------------------------------------
-
-    @property
-    def attempts(self) -> int:
-        """Total number of ``record()`` calls made so far."""
-        return len(self._attempted_points)
-
-    @property
-    def best_quality(self) -> Decimal | None:
-        """Best quality found: best-efficiency passing value if any pass, else best-fail value."""
-        if self._best_score_point is not None:
-            return self._best_score_point.q
-        return None
-
-    @property
-    def best_metrics(self) -> TargetedMetrics | None:
-        """Targeted metrics associated with ``best_quality``."""
-        if self._best_score_point is not None:
-            return self._best_score_point.metrics
-        return None
-
-    @property
-    def best_targets_met(self) -> bool:
-        """``True`` if at least one passing attempt was recorded."""
-        return self._best_score_point is not None and self._best_score_point.score >= 0
-
-    # ------------------------------------------------------------------
-    # record()
-    # ------------------------------------------------------------------
-
-    def record(self, quality: Decimal, metrics: TargetedMetrics) -> Decimal | None:
-        """Record one attempt and return the next quality value to try.
-
-        Implements the linear-extrapolation state machine with midpoint-probe
-        safety net.  Returns ``None`` when the search is exhausted or the
-        current result is accepted as final.
-
-        Args:
-            quality:         Quality value used for this attempt.
-            metrics: The attempt's targeted metric subset.
-
-        Returns:
-            Next quality value (quantized ``Decimal``), or ``None`` when exhausted.
-        """
-        if self._exhausted:
+        if not self._attempts_by_depth:
             return None
-
-        try:
-            new_point = QualityPoint(quality, self._score(metrics), metrics)
-        except ValueError:
-            raise ValueError(f"QualitySearchV3: missing metric key for quality={quality}")
-
-        # Record the attempt
-        self._attempted_points[quality] = new_point
-
-        # Winner: early acceptance
-        if new_point.is_winner:
-            self._best_score_point = new_point
-            self._exhausted        = True
-            logger.debug("QualitySearchV3: early acceptance at quality=%s", quality)
-            return None
-
-        # Update best-scoring point (pass precedence over fail)
-        prev_best = self._best_score_point
-        if (
-            self._best_score_point is None
-            or (new_point.is_pass and self._best_score_point.is_fail)
-            or (new_point.is_pass and new_point.score < self._best_score_point.score)
-            or (new_point.is_fail and self._best_score_point.is_fail and new_point.score > self._best_score_point.score)
-        ):
-            self._best_score_point = new_point
-
-        # Reset midpoint-probe flag when best-scoring point changes
-        if self._best_score_point is not prev_best:
-            self._midpoint_probe_flag = False
-
-        # Phase 0: first attempt — half-range step toward the relevant boundary
-        if self.attempts == 1:
-            return self._phase0_first_attempt(new_point)
-
-        # Phase 1+: select best + neighbours and dispatch to the appropriate fork
-        return self._phase_select_and_dispatch(new_point)
-
-    # ------------------------------------------------------------------
-    # Phase 0: first attempt
-    # ------------------------------------------------------------------
-
-    def _phase0_first_attempt(self, new_point: QualityPoint) -> Decimal | None:
-        """Compute the next quality after the very first recorded attempt.
-
-        Steps half the distance from the recorded quality toward the relevant
-        boundary (``quality_worse`` for a pass, ``quality_better`` for a fail),
-        clamped by ``quality_max_step`` and snapped to granularity.
-
-        The boundary on the *from* side is the recorded point itself (non-sentinel),
-        so ``_clamp_to_range`` excludes it as an already-tested value.  The boundary
-        on the *outward* side is the sentinel (untested), so the sentinel value is
-        included as a valid candidate.  When both boundaries collapse to the same
-        value (``quality_better == quality_worse``), ``_next_or_exhaust`` catches
-        the collision and declares exhaustion.
-
-        Args:
-            new_point: The first recorded attempt.
-
-        Returns:
-            Next quality value, or ``None`` if the range is already exhausted.
-        """
-        if new_point.is_pass:
-            # Step toward quality_worse (lower quality).
-            # worse side = sentinel (open), better side = new_point (tested, closed).
-            worse_pt  = QualityPoint(self._quality_worse,  0, None)  # sentinel
-            better_pt = new_point                                      # tested — excluded by _clamp_to_range
-            boundary  = self._quality_worse
-        else:
-            # Step toward quality_better (higher quality).
-            # better side = sentinel (open), worse side = new_point (tested, closed).
-            better_pt = QualityPoint(self._quality_better, 0, None)  # sentinel
-            worse_pt  = new_point                                      # tested — excluded by _clamp_to_range
-            boundary  = self._quality_better
-
-        half_range = abs(boundary - new_point.q) / 2
-        direction  = Decimal("1") if boundary > new_point.q else Decimal("-1")
-        raw_q      = new_point.q + direction * half_range
-
-        result = self._finalize_q(raw_q, new_point.q, worse_pt, better_pt)
-
-        # _finalize_q may return new_point.q itself when quality_better==quality_worse
-        # (both boundaries at the same value).  Treat that as a collision → exhausted.
-        result = self._next_or_exhaust(result, self._attempted_points)
-
-        logger.debug(
-            "QualitySearchV3 phase0: quality=%s score=%.3f boundary=%s half_range=%s -> %s",
-            new_point.q, new_point.score, boundary, half_range, result,
-        )
-        return result
-
-    # ------------------------------------------------------------------
-    # Phase 1+: point selection and dispatch
-    # ------------------------------------------------------------------
-
-    def _phase_select_and_dispatch(self, new_point: QualityPoint) -> Decimal | None:
-        """Select best + neighbours and dispatch to the appropriate decision fork.
-
-        Args:
-            new_point: The most recently recorded attempt.
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        best_p = self._best_score_point
-        assert best_p is not None  # guaranteed: at least 2 attempts recorded
-
-        # Sort by quality value; direction: quality_better first (higher quality first for CRF)
-        sort_reverse = self._quality_better > self._quality_worse
-        sorted_q     = sorted(self._attempted_points.keys(), reverse=sort_reverse)
-        best_idx     = sorted_q.index(best_p.q)
-
-        # Gather up to 3 points: best + lower neighbour + upper neighbour
-        # "lower" and "upper" are in sorted order (index-based), not quality-direction-based
-        lower_p: QualityPoint | None = self._attempted_points[sorted_q[best_idx - 1]] if best_idx > 0                  else None
-        upper_p: QualityPoint | None = self._attempted_points[sorted_q[best_idx + 1]] if best_idx < len(sorted_q) - 1  else None
-
-        logger.debug(
-            "QualitySearchV3 dispatch: best=%s(%.3f) lower=%s upper=%s",
-            best_p.q, best_p.score,
-            lower_p.q if lower_p else "None",
-            upper_p.q if upper_p else "None",
+        return max(
+            self._attempts_by_depth,
+            key=lambda depth: (self._attempts_by_depth[depth].score, -depth),
         )
 
-        if lower_p is None or upper_p is None:
-            # 2-point decision: best + one neighbour
-            neighbour = upper_p if lower_p is None else lower_p
-            assert neighbour is not None
-            return self._fork_2point(best_p, neighbour, new_point)
+    def _last_depth(self) -> int:
+        """The depth of the most recently recorded attempt."""
+        return next(reversed(self._attempts_by_depth))
 
-        # 3-point decision
-        return self._fork_3point(best_p, lower_p, upper_p, new_point)
-
-    # ------------------------------------------------------------------
-    # 2-point fork
-    # ------------------------------------------------------------------
-
-    def _fork_2point(
-        self,
-        best_p:     QualityPoint,
-        neighbour:  QualityPoint,
-        new_point:  QualityPoint,
-    ) -> Decimal | None:
-        """Handle the 2-point decision: best + one neighbour.
-
-        Dispatches to same-side (extrapolation / direction-exhausted) or
-        different-sides (proportional interpolation) logic.
-
-        Args:
-            best_p:    Best-scoring recorded point.
-            neighbour: The single neighbour of best_p.
-            new_point: Most recently recorded attempt (used as ``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        if best_p.is_pass == neighbour.is_pass:
-            return self._fork_2point_same_side(best_p, neighbour, new_point)
-        return self._fork_2point_different_sides(best_p, neighbour, new_point)
-
-    def _fork_2point_same_side(
-        self,
-        p1:        QualityPoint,
-        p2:        QualityPoint,
-        new_point: QualityPoint,
-    ) -> Decimal | None:
-        """2-point same-side: linear extrapolation or direction-exhausted midpoint probe.
-
-        When the outward direction is NOT exhausted: extrapolate linearly outside
-        the two points toward the relevant boundary.
-
-        When the outward direction IS exhausted and the midpoint-probe flag is
-        not set: probe the midpoint between the two points.
-
-        When the outward direction IS exhausted and the midpoint-probe flag IS
-        set: declare exhaustion.
-
-        Args:
-            p1:        One of the two same-side points.
-            p2:        The other same-side point.
-            new_point: Most recently recorded attempt (used as ``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        # Determine which direction is "outward" (away from the other side)
-        # Both points are on the same side; outward = toward the boundary on that side.
-        if p1.is_pass:
-            # Both pass → outward is toward quality_worse
-            outward_boundary = self._quality_worse
-        else:
-            # Both fail → outward is toward quality_better
-            outward_boundary = self._quality_better
-
-        # Direction-exhaustion: the outward boundary has actually been tested
-        direction_exhausted = outward_boundary in self._attempted_points
-
-        if not direction_exhausted:
-            return self._extrapolate_outward(p1, p2, new_point, outward_boundary)
-
-        # Direction exhausted and we don't have a passing point (i.e. all-fail scenario only):
-        if not self._midpoint_probe_flag and self._best_score_point and self._best_score_point.score<0:
-            return self._midpoint_probe(p1, p2, new_point)
-
-        # Midpoint probe already used — fully exhausted
-        logger.debug("QualitySearchV3: direction exhausted + midpoint probe used → exhausted")
-        self._exhausted = True
-        return None
-
-    def _extrapolate_outward(
-        self,
-        p1:               QualityPoint,
-        p2:               QualityPoint,
-        new_point:        QualityPoint,
-        outward_boundary: Decimal,
-    ) -> Decimal | None:
-        """Extrapolate linearly outside two same-side points toward the boundary.
-
-        Passes the two same-side points as ``worse_point`` / ``better_point`` to
-        ``_compute_next_quality`` so that ``_compute_proportional_candidate`` can
-        compute ``t`` from their metrics and extrapolate (``t`` outside ``[0, 1]``).
-        The outward clamp boundary is supplied as the sentinel (or best opposite-side
-        tested point) so ``_finalize_q`` / ``_clamp_to_range`` enforces the hard limit.
-
-        Args:
-            p1:               One of the two same-side points.
-            p2:               The other same-side point.
-            new_point:        Most recently recorded attempt (``from_q`` reference).
-            outward_boundary: The hard boundary in the outward direction.
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        # Identify closer (smaller abs(score)) and further (larger abs(score)) points.
-        # The further point has the larger surplus/deficit and gives a better slope
-        # for proportional extrapolation.
-        if abs(p1.score) <= abs(p2.score):
-            closer_p, further_p = p1, p2
-        else:
-            closer_p, further_p = p2, p1
-
-        # Order the points as better_point=closer_p, worse_point=further_p so
-        # that t > 1 extrapolates outward, past further_p toward the relevant
-        # boundary (quality_better for two fails, quality_worse for two
-        # passes).  The t = 0.5 binary fallback would land inward, between the
-        # two points, but _finalize_q clamps against outward_clamp so the step
-        # still moves outward.
-        if p1.is_pass:
-            fail_points   = [pt for pt in self._attempted_points.values() if pt.is_fail]
-            outward_clamp = min(fail_points, key=lambda pt: abs(pt.score)) if fail_points else QualityPoint(self._quality_worse, 0, None)
-        else:
-            pass_points   = [pt for pt in self._attempted_points.values() if pt.is_pass]
-            outward_clamp = min(pass_points, key=lambda pt: abs(pt.score)) if pass_points else QualityPoint(self._quality_better, 0, None)
-
-        # Find the worst target from further_p's metrics for the proportional candidate.
-        assert further_p.metrics is not None, "attempted points carry measured metrics"
-        found_worst  = self.find_worst_target(further_p.metrics, self._quality_targets)
-        worst_target = found_worst[0] if found_worst is not None else None
-
-        # Compute t: extrapolate using the two real tested points.
-        # better_point = closer_p, worse_point = further_p so that t > 1 is outward.
-        t = _compute_proportional_candidate(worst_target, closer_p, further_p, clamp_range=False)
-
-        if t is not None:
-            q_span = further_p.q - closer_p.q
-            raw_q  = closer_p.q + Decimal(str(t)) * q_span
-        else:
-            # Flat curve or missing metrics: binary step from further_p toward outward_clamp.
-            raw_q = (further_p.q + outward_clamp.q) / 2
-
-        result = self._finalize_q(raw_q, new_point.q, outward_clamp, closer_p)
-
-        logger.debug(
-            "QualitySearchV3 extrapolate: p1=%s(%.3f) p2=%s(%.3f) boundary=%s -> %s",
-            p1.q, p1.score, p2.q, p2.score, outward_boundary, result,
+    def _within_max_step(self, depth: int) -> bool:
+        """Whether *depth* lies at most one max step from the last recorded attempt."""
+        return (
+            self._max_steps is None
+            or abs(depth - self._last_depth()) <= self._max_steps
         )
 
-        return self._next_or_exhaust(result, self._attempted_points)
+    def _max_step_window(self) -> range:
+        """The grid points within one max step of the last recorded attempt.
 
-    def _midpoint_probe(
-        self,
-        p1:        QualityPoint,
-        p2:        QualityPoint,
-        new_point: QualityPoint,
-    ) -> Decimal | None:
-        """Probe the midpoint between two same-side direction-exhausted points.
-
-        Sets ``_midpoint_probe_flag = True`` after computing the probe point.
-
-        Args:
-            p1:        One of the two same-side points.
-            p2:        The other same-side point.
-            new_point: Most recently recorded attempt (``from_q`` reference).
-
-        Returns:
-            Midpoint quality value, or ``None`` if the range is exhausted.
+        The whole grid when no max step is configured.
         """
-        mid = (p1.q + p2.q) / 2
-
-        # Use the two points as the range boundaries for _finalize_q
-        # Ensure worse_point and better_point are ordered correctly
-        if abs(p1.q - self._quality_worse) < abs(p2.q - self._quality_worse):
-            worse_pt, better_pt = p1, p2
-        else:
-            worse_pt, better_pt = p2, p1
-
-        result = self._finalize_q(mid, new_point.q, worse_pt, better_pt)
-
-        self._midpoint_probe_flag = True
-
-        logger.debug(
-            "QualitySearchV3 midpoint probe: p1=%s p2=%s mid=%s -> %s",
-            p1.q, p2.q, mid, result,
+        if self._max_steps is None:
+            return range(self._BETTER_ENDPOINT_DEPTH, self._worse_depth + self._ONE_STEP)
+        last_depth = self._last_depth()
+        return range(
+            max(self._BETTER_ENDPOINT_DEPTH, last_depth - self._max_steps),
+            min(self._worse_depth, last_depth + self._max_steps) + self._ONE_STEP,
         )
-
-        if result is None:
-            self._exhausted = True
-        return result
-
-    def _fork_2point_different_sides(
-        self,
-        pass_or_fail_p1: QualityPoint,
-        pass_or_fail_p2: QualityPoint,
-        new_point:       QualityPoint,
-    ) -> Decimal | None:
-        """2-point different-sides: proportional interpolation between pass and fail.
-
-        Args:
-            pass_or_fail_p1: One point (pass or fail).
-            pass_or_fail_p2: The other point (opposite side).
-            new_point:       Most recently recorded attempt (``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        if pass_or_fail_p1.is_pass:
-            pass_p, fail_p = pass_or_fail_p1, pass_or_fail_p2
-        else:
-            pass_p, fail_p = pass_or_fail_p2, pass_or_fail_p1
-
-        result = self._compute_next_quality(new_point, fail_p, pass_p)
-
-        logger.debug(
-            "QualitySearchV3 interpolate: pass=%s(%.3f) fail=%s(%.3f) -> %s",
-            pass_p.q, pass_p.score, fail_p.q, fail_p.score, result,
-        )
-
-        return self._next_or_exhaust(result, self._attempted_points)
-
-    # ------------------------------------------------------------------
-    # 3-point fork
-    # ------------------------------------------------------------------
-
-    def _fork_3point(
-        self,
-        best_p:    QualityPoint,
-        lower_p:   QualityPoint,
-        upper_p:   QualityPoint,
-        new_point: QualityPoint,
-    ) -> Decimal | None:
-        """Handle the 3-point decision: best + lower neighbour + upper neighbour.
-
-        When the 3 points span both sides (at least one pass and one fail):
-        reduce to the 2-point different-sides case using the straddling pair.
-        When both pairs straddle, prefer the pair including the worse-quality
-        neighbour (to bias toward more efficient encodings).
-
-        When all 3 points are on the same side: sweet-spot search — probe the
-        midpoint of the larger sub-range.
-
-        Args:
-            best_p:    Best-scoring recorded point.
-            lower_p:   Immediate lower neighbour (lower index in sorted order).
-            upper_p:   Immediate upper neighbour (higher index in sorted order).
-            new_point: Most recently recorded attempt (``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        points = [lower_p, best_p, upper_p]
-        any_pass = any(p.is_pass for p in points)
-        any_fail = any(p.is_fail for p in points)
-
-        if any_pass and any_fail:
-            return self._fork_3point_spanning(best_p, lower_p, upper_p, new_point)
-
-        # All same side — sweet-spot search
-        return self._fork_3point_same_side(best_p, lower_p, upper_p, new_point)
-
-    def _fork_3point_spanning(
-        self,
-        best_p:    QualityPoint,
-        lower_p:   QualityPoint,
-        upper_p:   QualityPoint,
-        new_point: QualityPoint,
-    ) -> Decimal | None:
-        """3-point spanning both sides: reduce to 2-point different-sides.
-
-        Selects the straddling pair (adjacent points on opposite sides).
-        When both pairs straddle, prefers the pair including the worse-quality
-        neighbour to bias toward more efficient encodings.
-
-        Args:
-            best_p:    Best-scoring recorded point.
-            lower_p:   Immediate lower neighbour.
-            upper_p:   Immediate upper neighbour.
-            new_point: Most recently recorded attempt (``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        lower_straddles = lower_p.is_pass != best_p.is_pass
-        upper_straddles = upper_p.is_pass != best_p.is_pass
-
-        if lower_straddles and upper_straddles:
-            # Both pairs straddle — prefer the pair including the worse-quality neighbour.
-            # "Worse quality" means closer to quality_worse in the codec's direction.
-            # We compare which neighbour is further from quality_better.
-            lower_dist_from_better = abs(lower_p.q - self._quality_better)
-            upper_dist_from_better = abs(upper_p.q - self._quality_better)
-            if lower_dist_from_better > upper_dist_from_better:
-                # lower_p is the worse-quality neighbour
-                selected_pair = (lower_p, best_p)
-            else:
-                # upper_p is the worse-quality neighbour
-                selected_pair = (best_p, upper_p)
-        elif lower_straddles:
-            selected_pair = (lower_p, best_p)
-        else:
-            selected_pair = (best_p, upper_p)
-
-        logger.debug(
-            "QualitySearchV3 3-point spanning: best=%s lower=%s upper=%s → pair=(%s, %s)",
-            best_p.q, lower_p.q, upper_p.q, selected_pair[0].q, selected_pair[1].q,
-        )
-
-        return self._fork_2point_different_sides(selected_pair[0], selected_pair[1], new_point)
-
-    def _fork_3point_same_side(
-        self,
-        best_p:    QualityPoint,
-        lower_p:   QualityPoint,
-        upper_p:   QualityPoint,
-        new_point: QualityPoint,
-    ) -> Decimal | None:
-        """3-point all same side: sweet-spot search on the larger sub-range.
-
-        Computes the sizes of the two sub-ranges (lower_p→best_p and
-        best_p→upper_p), selects the larger, and probes its midpoint.
-        Declares exhaustion when the selected sub-range ≤ 1 granularity.
-
-        Args:
-            best_p:    Best-scoring recorded point.
-            lower_p:   Immediate lower neighbour.
-            upper_p:   Immediate upper neighbour.
-            new_point: Most recently recorded attempt (``from_q`` reference).
-
-        Returns:
-            Next quality value, or ``None`` when exhausted.
-        """
-        left_range  = abs(best_p.q - lower_p.q)
-        right_range = abs(upper_p.q - best_p.q)
-
-        if left_range >= right_range:
-            range_start, range_end = lower_p, best_p
-            selected_range = left_range
-        else:
-            range_start, range_end = best_p, upper_p
-            selected_range = right_range
-
-        logger.debug(
-            "QualitySearchV3 3-point same-side: best=%s lower=%s upper=%s "
-            "left_range=%s right_range=%s selected=%s",
-            best_p.q, lower_p.q, upper_p.q, left_range, right_range, selected_range,
-        )
-
-        if selected_range <= self._granularity:
-            logger.debug("QualitySearchV3: sweet-spot sub-range collapsed → exhausted")
-            self._exhausted = True
-            return None
-
-        mid = (range_start.q + range_end.q) / 2
-
-        # Determine worse/better ordering for _finalize_q
-        if abs(range_start.q - self._quality_worse) < abs(range_end.q - self._quality_worse):
-            worse_pt, better_pt = range_start, range_end
-        else:
-            worse_pt, better_pt = range_end, range_start
-
-        result = self._finalize_q(mid, new_point.q, worse_pt, better_pt)
-
-        if result is None:
-            self._exhausted = True
-        return result

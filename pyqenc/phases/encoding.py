@@ -66,7 +66,7 @@ from pyqenc.phases.chunking import ChunkingPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.optimization import OptimizationPhase, OptimizationPhaseResult
 from pyqenc.phases.probe import ProbePhase
-from pyqenc.quality import QualitySearchBase, QualitySearchV3, effective_sampling
+from pyqenc.quality import QualitySearch, effective_sampling
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
@@ -1153,7 +1153,7 @@ class ChunkEncoder:
                 f"{readings} readings, {readings - 1} after the first-frame skip)",
                 self._visual_hash))
 
-        search = QualitySearchV3(
+        search = QualitySearch(
             quality_better   = strategy.codec.quality_better,
             quality_worse    = strategy.codec.quality_worse,
             quality_targets  = quality_targets,
@@ -1222,7 +1222,7 @@ class ChunkEncoder:
             elif not search.best_targets_met and search.best_quality == attempt.quality:
                 best_fail_attempt = attempt
                 best_metrics, best_frame_count = all_metrics, frame_count
-            worst          = QualitySearchBase.find_worst_target(metrics_dict, quality_targets)
+            worst          = QualitySearch.find_worst_target(metrics_dict, quality_targets)
             metric_summary = fmt_metric_summary(
                 metrics_dict,
                 worst_key    = worst[0].identity if worst else None,
@@ -1425,7 +1425,7 @@ class ChunkEncoder:
                 # Live comparator verdict — a DECISION after measurement
                 # (Req 53), never persisted (the attempt sidecar stores
                 # facts only).
-                attempt_targets_met = not QualitySearchBase.failed_targets(
+                attempt_targets_met = not QualitySearch.failed_targets(
                     all_metrics, quality_targets,
                 )
             else:
@@ -1466,7 +1466,7 @@ class ChunkEncoder:
         if winner is not None:
             assert search.best_quality is not None, "a surviving attempt implies a measured quality"
             worst = (
-                QualitySearchBase.find_worst_target(search.best_metrics, quality_targets)
+                QualitySearch.find_worst_target(search.best_metrics, quality_targets)
                 if search.best_metrics else None
             )
             limited_by = worst[0].identity.sidecar_key() if worst is not None else None
@@ -1858,7 +1858,7 @@ def _scan_winner_sidecars(
                 continue
             metrics     = sidecar.metrics
             targets_met = sidecar.targets_met
-            worst       = QualitySearchBase.find_worst_target(metrics, quality_targets)
+            worst       = QualitySearch.find_worst_target(metrics, quality_targets)
             if worst is None:
                 continue
             tally = tallies.setdefault(strategy_name, {}).setdefault(

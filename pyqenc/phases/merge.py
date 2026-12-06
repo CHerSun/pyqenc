@@ -67,7 +67,7 @@ from pyqenc.phases.extraction import ExtractionPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.optimization import OptimizationPhase
 from pyqenc.phases.probe import ProbePhase
-from pyqenc.quality import QualitySearchBase
+from pyqenc.quality import QualitySearch
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
@@ -644,7 +644,7 @@ class MergePhase(Phase[MergePhaseResult]):
         Fixed runs carry no verdict reference — ``True`` with
         empty targets is the vacuous truth.
         """
-        return not QualitySearchBase.failed_targets(metrics, self._verdict_targets())
+        return not QualitySearch.failed_targets(metrics, self._verdict_targets())
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
