@@ -25,13 +25,18 @@ Design decisions (see ``.kiro/specs/2026-09-11 audio-chains/design.md``):
 Matrix flavours for the 5.1→2.0 (and derived 7.1→2.0) fold:
 
 - ``std``     — canonical ITU-R BS.775 / ATSC Lo/Ro fold, LFE (c3) dropped.
-- ``lfe``     — community "night" fold: FC, surrounds, and an LFE share in both
-                channels.
+- ``lfe``     — community "night" fold: the ``std`` fold plus the LFE at −6 dB
+                in both channels.
 - ``boosted`` — community "nboost" fold: dialog-forward (full FC, reduced
                 surrounds, LFE dropped).
 
 ``lfe`` and ``boosted`` differ in FC weight, surround weight, and LFE handling —
 not merely in an LFE gain — hence two separate entries.
+
+Every stereo fold carries the ``std`` fold's scale: the squares of its
+main-channel coefficients sum to the ``std`` fold's, so on equal-level channels
+all three deliver the same power. The folds can pass full scale; a normaliser
+after the fold in the chain sets the level.
 """
 # CHerSun 2026
 
@@ -99,22 +104,25 @@ DOWNMIX_MATRICES: dict[tuple[str, str, str | None], str] = {
     # 5.1 → 2.0
     (Layout.SURROUND_51.value, Layout.STEREO.value, MatrixName.STD.value):
         "pan=stereo|c0=c0+0.707*c2+0.707*c4|c1=c1+0.707*c2+0.707*c5",                                         # std: ITU-R BS.775 / ATSC Lo/Ro fold, LFE (c3) dropped.
+    # lfe: the std fold plus the LFE at -6 dB.
     (Layout.SURROUND_51.value, Layout.STEREO.value, MatrixName.LFE.value):
-        "pan=stereo|c0=0.3431*c0+0.2426*c2+0.2426*c4+0.1716*c3|c1=0.3431*c1+0.2426*c2+0.2426*c5+0.1716*c3",   # Standard Dolby Downmix with LFE adjusted for power
+        "pan=stereo|c0=c0+0.707*c2+0.707*c4+0.5*c3|c1=c1+0.707*c2+0.707*c5+0.5*c3",
         #"pan=stereo|c0=0.5*c2+0.707*c0+0.707*c4+0.5*c3|c1=0.5*c2+0.707*c1+0.707*c5+0.5*c3",                  # David's LFE downmix from doom9 forum
+    # boosted: FC full, surrounds 0.30, LFE dropped — scaled to the std fold's power.
     (Layout.SURROUND_51.value, Layout.STEREO.value, MatrixName.BOOSTED.value):
-        "pan=stereo|c0=c2+0.30*c0+0.30*c4|c1=c2+0.30*c1+0.30*c5",                                             # Boosted dialogs from doom9 forum.
+        "pan=stereo|c0=1.3018*c2+0.3905*c0+0.3905*c4|c1=1.3018*c2+0.3905*c1+0.3905*c5",
     # 7.1 → 2.0
     (Layout.SURROUND_71.value, Layout.STEREO.value, MatrixName.STD.value):
         "pan=stereo|c0=c0+0.707*c2+0.707*c4+0.707*c6|c1=c1+0.707*c2+0.707*c5+0.707*c7",        # std: ITU-R BS.775 / ATSC Lo/Ro fold, LFE (c3) dropped.
+    # lfe: the std fold plus the LFE at -6 dB.
     (Layout.SURROUND_71.value, Layout.STEREO.value, MatrixName.LFE.value):
-        "pan=stereo|c0=0.2761*c0+0.1953*c2+0.1953*c6+0.1953*c4+0.1381*c3"
-                  "|c1=0.2761*c1+0.1953*c2+0.1953*c7+0.1953*c5+0.1381*c3",                     # Standard Dolby Downmix with LFE adjusted for power
+        "pan=stereo|c0=c0+0.707*c2+0.707*c4+0.707*c6+0.5*c3"
+                  "|c1=c1+0.707*c2+0.707*c5+0.707*c7+0.5*c3",
         #"pan=stereo|c0=0.5*c2+0.707*c0+0.707*c4+0.707*c6+0.5*c3"
         #"|c1=0.5*c2+0.707*c1+0.707*c5+0.707*c7+0.5*c3",                                       # David's LFE downmix
-    # boosted: FC full, surrounds (back+side) 0.30, LFE dropped.
+    # boosted: FC full, surrounds (back+side) 0.30, LFE dropped — scaled to the std fold's power.
     (Layout.SURROUND_71.value, Layout.STEREO.value, MatrixName.BOOSTED.value):
-        "pan=stereo|c0=c2+0.30*c0+0.30*c4+0.30*c6|c1=c2+0.30*c1+0.30*c5+0.30*c7",
+        "pan=stereo|c0=1.4029*c2+0.4209*c0+0.4209*c4+0.4209*c6|c1=1.4029*c2+0.4209*c1+0.4209*c5+0.4209*c7",
 }
 """Registry of built-in downmix matrices, index-addressed.
 

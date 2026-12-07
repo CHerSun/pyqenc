@@ -123,10 +123,12 @@ The three fold matrices differ in more than just LFE handling:
 - `lfe` — the "night" fold; mixes centre, surrounds, and a share of the LFE into both channels. Personally I prefer this over `std` always.
 - `boosted` — the dialog-boosting preset; full centre, reduced surrounds, LFE dropped. Should help when dialogs are too quiet.
 
+The three folds are scaled to the same power as `std`, so the choice changes the balance, not the level.
+
 LFE - low frequency effects channel. It preserves special effects, like explosions. Many people
 notice that LFE preservation gives sound more clarity.
 
-`std` and `boosted` can push the signal past full scale: with channels that peak together, `std` comes out about 6.7 dB above it and `boosted` about 3.2 dB. The chain keeps that in float, but the output clips — in the file for a lossless target, on playback for a lossy one — so follow the fold with a normaliser (`peaknorm`, `loudnorm` or `dynaudnorm`) unless that is what you want. `lfe` cannot exceed full scale: its coefficients sum to 1.
+A downmix changes the volume, so follow it with a normalisation in one of its forms: `peaknorm`, `loudnorm` or `dynaudnorm`.
 
 ```yaml
 to_stereo:
