@@ -33,10 +33,12 @@ Matrix flavours for the 5.1→2.0 (and derived 7.1→2.0) fold:
 ``lfe`` and ``boosted`` differ in FC weight, surround weight, and LFE handling —
 not merely in an LFE gain — hence two separate entries.
 
-Every stereo fold carries the ``std`` fold's scale: the squares of its
-main-channel coefficients sum to the ``std`` fold's, so on equal-level channels
-all three deliver the same power. The folds can pass full scale; a normaliser
-after the fold in the chain sets the level.
+Every fold is written at the ``std`` fold's scale, so the fold a chain names
+changes the balance, not the level: the squares of a stereo fold's main-channel
+coefficients sum to the ``std`` fold's, so on equal-level channels all three
+deliver the same power, and the 7.1→5.1 fold keeps the back pair and folds the
+side pair in at −3 dB, as ffmpeg's own remix does in float. The folds can pass
+full scale; a normaliser after the fold in the chain sets the level.
 """
 # CHerSun 2026
 
@@ -98,9 +100,10 @@ the built-in matrices can produce positive gain, which integer sample formats
 
 DOWNMIX_MATRICES: dict[tuple[str, str, str | None], str] = {
     # 7.1 → 5.1
-    # Plain index fold of the side pair into the back pair, no matrix.
+    # No matrix: the back pair is kept and the side pair folded in at −3 dB — the
+    # std convention, and what ffmpeg's own remix does in float.
     (Layout.SURROUND_71.value, Layout.SURROUND_51.value, None):
-        "pan=5.1|c0=c0|c1=c1|c2=c2|c3=c3|c4=0.5*c6+0.5*c4|c5=0.5*c7+0.5*c5",       # Direct folding of channels.
+        "pan=5.1|c0=c0|c1=c1|c2=c2|c3=c3|c4=c4+0.707*c6|c5=c5+0.707*c7",
     # 5.1 → 2.0
     (Layout.SURROUND_51.value, Layout.STEREO.value, MatrixName.STD.value):
         "pan=stereo|c0=c0+0.707*c2+0.707*c4|c1=c1+0.707*c2+0.707*c5",                                         # std: ITU-R BS.775 / ATSC Lo/Ro fold, LFE (c3) dropped.

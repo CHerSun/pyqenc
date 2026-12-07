@@ -113,7 +113,7 @@ Reduces channel count from a surround layout to a smaller one (for example 5.1 �
 | Param | Type | Meaning |
 |-------|------|---------|
 | `to`     | string | Target layout: `"2.0"`, `"5.1"`, or `"7.1"`. Quote it in YAML so it is read as a string. |
-| `matrix` | string \| omitted | Fold coefficients for a 5.1→2.0 (and derived 7.1→2.0) fold: `std`, `lfe`, or `boosted`. Omit for a 7.1→5.1 reduction, which uses a plain channel map with no matrix. |
+| `matrix` | string \| omitted | Fold coefficients for a 5.1→2.0 (and derived 7.1→2.0) fold: `std`, `lfe`, or `boosted`. Omit for a 7.1→5.1 reduction: it has a single fold with no matrix — the side pair is folded into the back pair at −3 dB, as ffmpeg's own remix does. |
 
 The matrices are **index-addressed** — they take channels by physical position (`c0=FL c1=FR c2=FC c3=LFE c4=BL c5=BR`, and for 7.1 `c6=SL c7=SR`) rather than by channel name. Named addressing depends on how ffmpeg interprets a particular source's layout (`5.1` vs `5.1(side)`, back vs side labels) and can silently mis-map; addressing by position is robust across encodings.
 

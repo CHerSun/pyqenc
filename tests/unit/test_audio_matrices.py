@@ -92,14 +92,15 @@ class TestMatrixLookup:
         assert spec == "pan=stereo|c0=1.3018*c2+0.3905*c0+0.3905*c4|c1=1.3018*c2+0.3905*c1+0.3905*c5"
         assert "c3" not in spec  # LFE dropped in boosted
 
-    def test_71_to_51_is_plain_side_fold_no_matrix(self) -> None:
-        # Bug: applying a matrix (or dropping/altering channels) on the 7.1→5.1
-        # step; it must be a plain fold of the side pair (c6/c7) into the back
-        # pair (c4/c5), keyed with a None matrix name.
+    def test_71_to_51_keeps_the_back_pair_and_folds_the_side_pair_in_at_3db(self) -> None:
+        # Bug: the fold averaged each pair (0.5 + 0.5), so the surrounds came out
+        # 4.8 dB below ffmpeg's own remix, which keeps the back channel (c4/c5)
+        # and folds the side channel (c6/c7) in at -3 dB. The step takes no
+        # matrix — its key's matrix-name slot is None — and passes c0..c3 untouched.
         spec = DOWNMIX_MATRICES[
             (Layout.SURROUND_71.value, Layout.SURROUND_51.value, None)
         ]
-        assert spec == "pan=5.1|c0=c0|c1=c1|c2=c2|c3=c3|c4=0.5*c6+0.5*c4|c5=0.5*c7+0.5*c5"
+        assert spec == "pan=5.1|c0=c0|c1=c1|c2=c2|c3=c3|c4=c4+0.707*c6|c5=c5+0.707*c7"
 
     def test_71_to_20_folds_side_pair_into_back_terms(self) -> None:
         # Bug: dropping the side channels (c6/c7) when going 7.1→2.0 loses the
