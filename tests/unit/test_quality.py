@@ -669,8 +669,8 @@ class TestRunMetricsCommandGolden:
 
         assert len(captured) == 1
         graph = (
-            "[0:v]setpts=N/(FRAME_RATE*TB)[main];"
-            "[1:v]setpts=N/(FRAME_RATE*TB)[ref];"
+            "[0:v]settb=AVTB,setpts=N/(FRAME_RATE*TB)[main];"
+            "[1:v]settb=AVTB,setpts=N/(FRAME_RATE*TB)[ref];"
             "[main][ref]psnr=stats_file=uuidpsnr.log"
         )
         argv = [str(a) for a in compose_command(captured[0])[0]]
@@ -726,7 +726,8 @@ class TestRunMetricsCommandGolden:
                 )
             )
 
-        graph = "[0:v]setpts=N/(23.976023976023978*TB)[main];[1:v]setpts=N/(23.976023976023978*TB)[ref];[main][ref]psnr=stats_file=uuidpsnr.log"
+        graph = ("[0:v]settb=AVTB,setpts=N/(23.976023976023978*TB)[main];"
+                 "[1:v]settb=AVTB,setpts=N/(23.976023976023978*TB)[ref];[main][ref]psnr=stats_file=uuidpsnr.log")
         argv = [str(a) for a in compose_command(captured[0])[0]]
         assert argv == [
             "ffmpeg", *_PROGRESS_FLAGS, "-y",
@@ -775,8 +776,8 @@ class TestRunMetricsCommandGolden:
             )
 
         graph = (
-            "[0:v]setpts=N/(FRAME_RATE*TB)[main];"
-            "[1:v]crop=iw-0:ih-44:0:22,setpts=N/(FRAME_RATE*TB)[ref];"
+            "[0:v]settb=AVTB,setpts=N/(FRAME_RATE*TB)[main];"
+            "[1:v]crop=iw-0:ih-44:0:22,settb=AVTB,setpts=N/(FRAME_RATE*TB)[ref];"
             "[main][ref]psnr=stats_file=uuidpsnr.log"
         )
         argv = [str(a) for a in compose_command(captured[0])[0]]

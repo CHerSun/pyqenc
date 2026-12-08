@@ -152,12 +152,17 @@ async def run_metrics(
     # and the two inputs' ms-rounded timestamp grids can carry different
     # rounding phases, making framesync duplicate/skip a frame where they
     # diverge.  setpts=N/(FRAME_RATE*TB) rewrites PTS to the frame index on
-    # both sides, so pairing is index-perfect.
+    # both sides, so pairing is index-perfect.  The rewrite computes in the
+    # input's own time base, so one common time base goes first: an attempt is
+    # Matroska (1/1000) while a source keeps its container's, and the same
+    # frame index would land on different instants on the two sides — each
+    # frame then scores against a neighbour's.
+    retime = f"settb=AVTB,setpts=N/({retime_rate}*TB)"
     if n_branches == 1:
         # No split needed — single branch uses [main]/[ref] directly
-        sel = f"select='not(mod(n,{sampling}))',setpts=N/({retime_rate}*TB)" if (
+        sel = f"select='not(mod(n,{sampling}))',{retime}" if (
             sampling > 1 and branches[0].info.subsample_via_filter
-        ) else f"setpts=N/({retime_rate}*TB)"
+        ) else retime
         f_dist = f"[0:v]{join_filter_chain([crop_d, scale_d, sel])}[main]"
         f_ref  = f"[1:v]{join_filter_chain([crop_r, scale_r, sel])}[ref]"
         branch_labels_d = ["main"]
@@ -178,12 +183,12 @@ async def run_metrics(
             label_d = f"main{i}"
             label_r = f"ref{i}"
             if sampling > 1 and branch.info.subsample_via_filter:
-                sel = f"select='not(mod(n,{sampling}))',setpts=N/({retime_rate}*TB)"
+                sel = f"select='not(mod(n,{sampling}))',{retime}"
                 branch_parts_d.append(f"[d{i}]{sel}[{label_d}]")
                 branch_parts_r.append(f"[r{i}]{sel}[{label_r}]")
             else:
-                branch_parts_d.append(f"[d{i}]setpts=N/({retime_rate}*TB)[{label_d}]")
-                branch_parts_r.append(f"[r{i}]setpts=N/({retime_rate}*TB)[{label_r}]")
+                branch_parts_d.append(f"[d{i}]{retime}[{label_d}]")
+                branch_parts_r.append(f"[r{i}]{retime}[{label_r}]")
             branch_labels_d.append(label_d)
             branch_labels_r.append(label_r)
 

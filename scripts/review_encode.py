@@ -188,7 +188,8 @@ def make_traces(movie: Path, work: Path) -> Path:
         if final.exists():
             continue
         print(f"probe measurement ({metric}) ...", flush=True)
-        graph = ("[0:v]setpts=N/(FRAME_RATE*TB)[main];[1:v]setpts=N/(FRAME_RATE*TB)[ref];"
+        # one common time base first: the probe is Matroska, the movie may not be
+        graph = ("[0:v]settb=AVTB,setpts=N/(FRAME_RATE*TB)[main];[1:v]settb=AVTB,setpts=N/(FRAME_RATE*TB)[ref];"
                  f"[main][ref]{metric}=stats_file=probe.{metric}.part.log")
         # The stats file name is relative to the working directory.
         run(["ffmpeg", "-hide_banner", "-nostats", "-y", "-i", str(encoded),
