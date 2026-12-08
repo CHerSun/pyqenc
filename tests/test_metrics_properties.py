@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import yaml
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from pyqenc.app_metrics import (
@@ -183,7 +183,7 @@ def _deserialize(text: str) -> AppMetrics:
 # Feature: app-metrics-two-tier, Property 5: YAML serialisation round-trip preserves all values
 
 
-@settings(max_examples=50, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=50)
 @given(metrics=_st_pipeline_metrics())
 def test_yaml_round_trip(metrics: AppMetrics) -> None:
     """Property 5 (app-metrics-two-tier): YAML serialisation round-trip preserves all values.
@@ -394,7 +394,7 @@ _st_any_key = st.one_of(
 )
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=200)
 @given(
     key=_st_any_key,
     durations=st.lists(
@@ -442,7 +442,7 @@ def _st_top_level_store(draw: st.DrawFn) -> dict[str, float]:
     return dict(zip(keys, values))
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(store=_st_top_level_store())
 def test_top_level_percentages_sum_to_100(store: dict[str, float]) -> None:
     """Property 3 (app-metrics-two-tier): Top-level percentages sum to 100%.
@@ -495,7 +495,7 @@ def _st_dotted_store(draw: st.DrawFn) -> dict[str, float]:
     return store
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(store=_st_dotted_store())
 def test_dotted_percentages_sum_to_100_per_prefix(
     store: dict[str, float],
@@ -531,7 +531,7 @@ def test_dotted_percentages_sum_to_100_per_prefix(
 # Feature: app-metrics-two-tier, Property 8: Top-level list sorted descending with no zeros
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(store=_st_top_level_store())
 def test_top_level_sorted_descending_no_zeros(
     store: dict[str, float],
@@ -564,7 +564,7 @@ def test_top_level_sorted_descending_no_zeros(
 # Feature: app-metrics-two-tier, Property 9: Dotted breakdown sorted descending with no zeros
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(store=_st_dotted_store())
 def test_dotted_breakdown_sorted_descending_no_zeros(
     store: dict[str, float],
@@ -630,7 +630,7 @@ def _st_mixed_store(draw: st.DrawFn) -> dict[str, float]:
     return dict(zip(all_keys, values))
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(store=_st_mixed_store())
 def test_resume_restores_accumulated_store(store: dict[str, float]) -> None:
     """Property 6 (app-metrics-two-tier): Resume restores accumulated store.
@@ -686,7 +686,7 @@ _st_name_with_dots = st.text(
 """Arbitrary strings that may contain ASCII dots — used as preset/profile/strategy_short inputs."""
 
 
-@settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=100)
 @given(
     preset  = _st_name_with_dots,
     profile = _st_name_with_dots,

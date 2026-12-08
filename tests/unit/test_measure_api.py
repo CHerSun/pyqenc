@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.api import measure_quality
@@ -103,8 +103,7 @@ class TestMeasureQualityWiring:
             )
         assert captured["measure"] is True
 
-    @settings(max_examples=25, deadline=None,
-              suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(max_examples=25)
     @given(
         measure     = st.booleans(),
         sampling    = st.integers(min_value=1, max_value=50),

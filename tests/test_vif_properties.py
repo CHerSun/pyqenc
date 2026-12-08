@@ -16,13 +16,10 @@ from typing import cast
 from unittest.mock import patch
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.models import QualityTarget
-
-# Module-level imports avoid first-example import overhead (pandas/matplotlib
-# take ~2-3 s on first import on Windows, which would exceed the deadline).
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MetricInfo,
@@ -128,11 +125,10 @@ def test_quality_target_parse_invalid_metric_raises() -> None:
 
 # ---------------------------------------------------------------------------
 # Property 6: parse_log structure (one value per frame, frame order)
-# deadline=1000: first call imports pandas (~1-2 s on Windows cold start).
 # ---------------------------------------------------------------------------
 
 
-@settings(max_examples=100, deadline=1000)
+@settings(max_examples=100)
 @given(frame_values=st.lists(_st_unit, min_size=1, max_size=50))
 def test_parse_vif_structure(frame_values: list[float]) -> None:
     """Property 6: parse_log returns exactly one value per frame.
@@ -245,7 +241,7 @@ def _measure_with(
     return measurement.metrics
 
 
-@settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(max_examples=25)
 @given(frame_values=st.lists(_st_unit, min_size=2, max_size=30))
 def test_metric_pipeline_vif_normalized(tmp_path: Path, frame_values: list[float]) -> None:
     """Property 10 + 14: the parse→normalize→stats pipeline maps VIF into
@@ -273,7 +269,7 @@ def test_metric_pipeline_vif_normalized(tmp_path: Path, frame_values: list[float
         assert 0.0 <= value <= 100.0, f"VIF {statistic.value}={value} outside [0, 100]"
 
 
-@settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(max_examples=25)
 @given(frame_values=st.lists(st.floats(min_value=30.0, max_value=60.0), min_size=2, max_size=30))
 def test_metric_pipeline_no_vif_input_no_vif_row(tmp_path: Path, frame_values: list[float]) -> None:
     """Property 11: a PSNR-only run never produces VIF measurements.

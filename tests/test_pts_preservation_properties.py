@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from pyqenc.app_config import load_app_config
@@ -208,7 +208,7 @@ def _fallback_index(packets: list[tuple[str, str]], start_us: int) -> list[float
     return values
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=200)
 @given(
     distances=st.lists(_FRAME_DISTANCE_US, min_size=0, max_size=200),
     start_us=_START_US,
@@ -264,7 +264,7 @@ _VALID_REGEX_PATTERNS = st.one_of(
 )
 
 
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(max_examples=100)
 @given(
     include_pattern=_VALID_REGEX_PATTERNS,
     exclude_pattern=_VALID_REGEX_PATTERNS,
@@ -329,7 +329,7 @@ def test_timestamp_filter_independence(
 # ---------------------------------------------------------------------------
 # Feature: pts-preservation, Property 3: Timestamp artifact classification
 
-@settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(max_examples=100)
 @given(file_present=st.booleans())
 def test_timestamp_artifact_classification(file_present: bool) -> None:
     """For any state of the per-frame index on disk, the extraction result must
@@ -396,11 +396,7 @@ def test_timestamp_artifact_classification(file_present: bool) -> None:
 # ---------------------------------------------------------------------------
 # Feature: pts-preservation, Property 4: Frame count preservation
 
-@settings(
-    max_examples=50,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
-    deadline=None,
-)
+@settings(max_examples=50)
 @given(frame_count=st.integers(min_value=1, max_value=10000))
 def test_frame_count_preservation(frame_count: int) -> None:
     """For any source video, the merged output produced by MergePhase.run() must
@@ -562,7 +558,7 @@ def test_frame_count_preservation(frame_count: int) -> None:
 # ---------------------------------------------------------------------------
 # Feature: pts-preservation, Property 5: PTS monotonicity
 
-@settings(max_examples=200, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(max_examples=200)
 @given(
     frame_count=st.integers(min_value=2, max_value=500),
     start_pts_ms=st.integers(min_value=0, max_value=1000),
@@ -625,7 +621,7 @@ _TIMED_FRAMES = st.lists(
 ffprobe)."""
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=200)
 @given(frames=_TIMED_FRAMES, start_us=_START_US, lead_us=_LEAD_US)
 def test_pts_accuracy(
     frames: list[tuple[int, bool]],

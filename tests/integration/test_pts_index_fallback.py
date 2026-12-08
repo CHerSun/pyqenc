@@ -109,7 +109,7 @@ def test_happy_path_index_holds_each_frame_as_whole_milliseconds_from_the_files_
     assert lines_of(index)[0] == 0, "a file that starts on its first frame indexes it at 0"
 
 
-@settings(max_examples=25, deadline=None)
+@settings(max_examples=25)
 @given(
     frames=st.integers(min_value=4, max_value=40),
     rate=st.sampled_from([23.976, 24.0, 29.97, 30.0, 59.94, 60.0]),

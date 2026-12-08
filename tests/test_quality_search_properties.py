@@ -455,7 +455,6 @@ class TestQualitySearchProperties:
     """
 
     @given(st_search_case())
-    @settings(deadline=2000)
     def test_properties_proposals_are_untried_grid_points_within_the_max_step(self, case: _Case) -> None:
         """Every proposal is a grid point inside the range, never recorded
         before, and at most one max step from the previous attempt.
@@ -477,7 +476,6 @@ class TestQualitySearchProperties:
                 assert abs(depth - recorded) <= case.max_steps, f"{proposed} jumps over the max step"
 
     @given(st_search_case())
-    @settings(deadline=2000)
     def test_properties_search_finishes_and_stays_done(self, case: _Case) -> None:
         """The search finishes in at most one attempt per grid point; from
         then on every call returns ``None`` and records nothing.
@@ -495,7 +493,6 @@ class TestQualitySearchProperties:
         assert search.attempts == attempts
 
     @given(st_search_case())
-    @settings(deadline=2000)
     def test_properties_winner_follows_the_rule(self, case: _Case) -> None:
         """The winner is the early-accepted attempt; otherwise the passing
         attempt with the smallest score, among equals the one nearest the
@@ -514,7 +511,7 @@ class TestQualitySearchProperties:
         assert search.best_metrics == case.metrics_at(winner)
 
     @given(st_search_case(monotone=True))
-    @settings(deadline=2000, max_examples=200)
+    @settings(max_examples=200)
     def test_properties_straight_curve_ends_on_its_boundary(self, case: _Case) -> None:
         """On a straight curve the winner is the passing grid point nearest
         the worse endpoint; when nothing passes, the better endpoint.
@@ -530,7 +527,6 @@ class TestQualitySearchProperties:
         assert len(depths) <= case.steps + 1
 
     @given(st_search_case())
-    @settings(deadline=2000)
     def test_properties_the_better_endpoint_side_does_not_matter(self, case: _Case) -> None:
         """The same curve on the same depths gives the same walk whether the
         better endpoint is the lower or the higher quality value.

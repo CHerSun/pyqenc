@@ -28,7 +28,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.app_config import AudioConfig, ChainSpec, SelectEntry
@@ -698,11 +698,7 @@ class TestSelectionTable:
         assert any(r.levelno >= logging.WARNING for r in caplog.records)
         assert "for=lang=eng" not in caplog.text
 
-    @settings(
-        deadline=None,
-        max_examples=25,
-        suppress_health_check=[HealthCheck.function_scoped_fixture],
-    )
+    @settings(max_examples=25)
     @given(
         langs =st.lists(st.sampled_from(["eng", "rus", "jpn"]), min_size=0, max_size=5),
         picked=st.sampled_from(["eng", "rus", "jpn"]),

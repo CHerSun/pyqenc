@@ -7,7 +7,7 @@ endless splitting, and a cut hidden by the movement before it.
 """
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from pyqenc.constants import HAMPEL_LOOKBACK
@@ -153,7 +153,6 @@ class TestSplitBoundariesProperties:
             assert boundary.timestamp_seconds == pts[boundary.frame]
 
     @given(scenario=_scenario())
-    @settings(deadline=2000)
     def test_descent_terminates_on_any_input(self, scenario):
         """Bug prevented: endless splitting — the descent must terminate on
         any input (every split strictly shortens both children; a chunk

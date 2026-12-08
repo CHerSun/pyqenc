@@ -356,7 +356,7 @@ _REPORTED_RATES = st.floats(min_value=1.0, max_value=120.0, allow_nan=False, all
 """The frame rate the decoder's stream reports."""
 
 
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100)
 @given(lengths=_FRAME_LENGTHS, reported_rate=_REPORTED_RATES)
 def test_uneven_timing_always_scores_every_frame(lengths: list[int], reported_rate: float):
     """Property: for any frame timing and any frame rate the decoder reports,

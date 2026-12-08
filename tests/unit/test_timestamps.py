@@ -9,7 +9,7 @@ line never is — and the count and the axis must always agree.
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.utils.timestamps import count_frames, parse_frame_timestamps, parse_timestamps
@@ -53,7 +53,7 @@ class TestParseFrameTimestamps:
         assert parse_frame_timestamps(index) == [0.0, 42.0, 83.0]
 
     @given(scenario=_SCENARIOS)
-    @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(max_examples=200)
     def test_property_frame_lines_survive_and_the_count_agrees(
         self, tmp_path: Path, scenario: tuple[list[int], int | None],
     ) -> None:

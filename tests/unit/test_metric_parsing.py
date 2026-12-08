@@ -265,7 +265,7 @@ class TestFirstReadingSkip:
         assert measured[MetricStatKey(MetricType.PSNR, StatisticType.MIN)] == pytest.approx(10.0)
         assert measured[MetricStatKey(MetricType.VIF, StatisticType.MIN)] == pytest.approx(10.0)
 
-    @settings(max_examples=15, deadline=None)
+    @settings(max_examples=15)
     @given(
         first = st.floats(min_value=0.0, max_value=100.0),
         steady = st.floats(min_value=1.0, max_value=99.0),

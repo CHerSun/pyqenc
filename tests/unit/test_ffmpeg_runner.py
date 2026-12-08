@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.utils.ffmpeg_runner import (
@@ -365,8 +365,7 @@ class TestWorkingDirectoryAnchoring:
         assert os.path.isabs(str(passed))
         assert os.path.normcase(str(passed)) == os.path.normcase(os.path.abspath(relative))
 
-    @settings(max_examples=50, deadline=None,
-              suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(max_examples=50)
     @given(
         segments = st.lists(
             st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=8),

@@ -135,22 +135,6 @@ Normally only vmaf is affected and vmaf-min in particular. We've added ignore of
 
 ---
 
-## 75. Flaky: test_pts_conversion_correctness under load — needs thinking
-
-2026-10-01: failed once mid-suite (4-file batch: probe + merge_mkvmerge + pts_preservation + metrics_integration), then passed on immediate re-run of the same batch and in isolation. Suspect timing/IO-load sensitivity or shared-state assumption. Not reproducible on demand.
-
-2026-10-02 (later): THIRD observation — 3-at-once mid-suite failures right after a mass file rewrite (LF normalization touched ~700 files; suite ran against regenerating pycache under heavy IO). Immediate clean rerun: 722/9. Escalating pattern: flakes track system IO/CPU load, not test logic. Candidate next step: run the suite under repetition (`pytest --count`-style or a stress-loop) to catch a name.
-
-2026-10-02: second same-shaped flake in a targeted 3-file run (quality + vif + metrics; 1 failed of 129, name not captured) that passed on two immediate re-runs AND in the full suite. Pattern so far: ~1 flake per full-suite-scale run under load — worth a session with `-p xdist`-style repetition or last-failed + load when it recurs.
-
-2026-10-19: FOURTH observation — first one with a NAME: `tests/unit/test_yaml_utils.py::test_properties_round_trip_preserves_arbitrary_text` failed mid-suite with Hypothesis DeadlineExceeded (909ms vs the 200ms deadline) under concurrent load; passed in isolation AND the full suite passed clean on immediate rerun. Same load-tracking pattern, now with the deadline mechanism identified as the trip-wire (examples run slower than the fixed per-example budget, not logic failures).
-
-2026-10-19 (later): FIFTH observation, same mechanism, different test: `tests/test_metrics_properties.py::test_convergence_stats_math` DeadlineExceeded mid-suite under load (during the 0.27.3 gate run); passed in isolation in 1.1s. Family now spans two files.
-
-2026-11-06: SIXTH observation — `tests/test_vif_properties.py::test_parse_vif_preserves_frame_order` DeadlineExceeded ~50 min into a full-suite run (no external load; `-x` stopped the suite at 231/1260). Passed isolated in 3.4 s. Family now spans three files.
-
----
-
 ## 76. Free-threaded Python builds (PEP 779) — needs thinking
 
 2026-10-02; re-scoped 2026-12-02 (the lazy-imports half landed with the Python 3.15 migration, 0.41.0): free-threaded builds for CPU-bound Python sections (officially supported since 3.14) — worth an evaluation pass for the measure/limiter hot paths.
@@ -650,8 +634,9 @@ this 4-CPU machine. The strategy draws `concurrency` uniform in 1..16 and the
 test `assume`s `concurrency <= os.cpu_count()` — a 75% discard rate that trips
 Hypothesis's `HealthCheck.filter_too_much`. Generation-side fix candidate: draw
 `concurrency` from `1..cpu_count` directly (no assume), or suppress the health
-check for this test. Same statistics-based health-check family as §75's
-DeadlineExceeded flakes, but deterministic per-seed rather than load-dependent.
+check for this test. Same statistics-based health-check family as the
+load-dependent DeadlineExceeded flakes the suite used to have, but deterministic
+per-seed.
 
 ---
 

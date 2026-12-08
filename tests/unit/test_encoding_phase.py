@@ -1096,7 +1096,7 @@ class TestSuboptimalOutcome:
 import logging
 import uuid
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.phases.encoding import EncodingSidecar, LimiterSummary, LimiterSummaryRow
@@ -1258,8 +1258,7 @@ class TestWinningLimiterBasisLine:
         assert "Winning-limiter distribution" not in messages
         assert not [m for m in messages if "targets:" in m]
 
-    @settings(max_examples=25, deadline=None,
-              suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(max_examples=25)
     @given(
         targets=st.lists(st.tuples(
             st.sampled_from(["vmaf", "psnr", "ssim", "vif"]),

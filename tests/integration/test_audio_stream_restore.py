@@ -117,7 +117,7 @@ class TestStreamRestore:
         assert out.suffix == ".m4a"
         assert int(_ffprobe(out)["sample_rate"]) == 44100
 
-    @settings(max_examples=25, deadline=None)
+    @settings(max_examples=25)
     @given(
         rate=st.sampled_from([44100, 48000, 96000]),
         sample_format=st.sampled_from(["s16", "s32"]),

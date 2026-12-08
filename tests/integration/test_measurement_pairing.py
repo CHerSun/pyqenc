@@ -174,7 +174,7 @@ def test_happy_path_every_metric_reads_a_windowed_source_frame_for_frame(tmp_pat
     _assert_scored_against_themselves(psnr, frames)
 
 
-@settings(max_examples=10, deadline=None)
+@settings(max_examples=10)
 @given(
     frames=st.integers(min_value=6, max_value=11),
     step=st.integers(min_value=8, max_value=20),
