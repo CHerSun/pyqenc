@@ -20,6 +20,7 @@ tests/
 ├── integration/       # Integration tests for phase interactions
 │   ├── test_extraction_chunking.py  # Extraction → chunking flow
 │   ├── test_encoding_quality.py     # Encoding → quality evaluation
+│   ├── test_pts_index_fallback.py   # Real ffmpeg/ffprobe/mkvextract: the per-frame index outside Matroska
 │   └── test_resumption.py           # Artifact-based resumption
 └── e2e/               # End-to-end tests
     └── test_complete_pipeline.py    # Complete pipeline execution

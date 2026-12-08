@@ -2,12 +2,15 @@
 
 ``ExtractionPhase`` writes the source's per-frame presentation timestamps in
 mkvextract ``timecodes_v2`` format: a ``# timestamp format v2`` header line
-followed by one millisecond value per frame, ascending. mkvextract appends one
-trailing entry after the last frame — the stream end timestamp, written at
-full (fractional-ms) precision — and the project's own ffprobe fallback writer
-follows the same N-frames-plus-trailing shape. The frame count is therefore
-the number of frame lines, with a fractional trailing entry recognised as the
-end-of-stream marker rather than a frame.
+followed by one millisecond value per frame, ascending, counted from the
+file's start — the timeline ffmpeg's input-side seek uses. Matroska sources
+get the container's own timecodes from mkvextract, which appends one trailing
+entry after the last frame: the stream end timestamp, written at full
+(fractional-ms) precision. Every other container gets the ffprobe fallback,
+frame lines only: each frame's time cut to whole milliseconds, so never later
+than the frame. The frame count is therefore the number of frame lines, with
+a fractional trailing entry recognised as the end-of-stream marker rather
+than a frame.
 
 A total involves no windowing, so the format's millisecond rounding cannot
 cause boundary-attribution errors — this is the exact, free source frame

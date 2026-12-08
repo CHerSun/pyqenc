@@ -12,11 +12,13 @@ No ``__new__``, no private ``_recover``/``_execute_merge`` calls, no private-att
 poking.
 """
 
+import json
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from pyqenc.app_config import load_app_config
@@ -31,6 +33,7 @@ from pyqenc.phases.extraction import (
 )
 from pyqenc.phases.job import JobPhase, JobPhaseResult
 from pyqenc.stream_model import ProbedFile, VideoStream, VideoStreamInfo
+from pyqenc.utils.timestamps import parse_frame_timestamps
 
 _STUB_SOURCE_FP = SizedFingerprint(token="0" * 32, size=64)
 """Stub source identity — phases read the job File's fingerprint."""
@@ -161,64 +164,84 @@ def _make_extraction_phase(
 # ---------------------------------------------------------------------------
 # Feature: pts-preservation, Property 1: PTS conversion correctness
 
-@settings(max_examples=200, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(
-    pts_values=st.lists(
-        st.floats(
-            min_value=0.0,
-            max_value=86400.0,  # up to 24 hours in seconds
-            allow_nan=False,
-            allow_infinity=False,
-        ),
-        min_size=1,
-        max_size=500,
-    )
-)
-def test_pts_conversion_correctness(pts_values: list[float]) -> None:
-    """For any float PTS values in seconds, conversion to integer milliseconds
-    must equal int(pts_seconds * 1000), and the file must start with
-    '# timestamp format v2'.
+_FRAME_DISTANCE_US = st.integers(min_value=1_000, max_value=100_000)
+"""A frame's distance from the previous one, in microseconds (1 ms to 100 ms)."""
 
-    **Validates: Requirements 3.1, 3.2**
-    """
-    # Convert float seconds to integer milliseconds — this is what mkvextract
-    # outputs natively, and what ffprobe outputs with the current format string.
-    pts_ms_values = sorted(int(v * 1000) for v in pts_values)
-    stdout = "\n".join(str(v) for v in pts_ms_values) + "\n"
+_START_US = st.integers(min_value=0, max_value=3_600_000_000)
+"""The file's start time, in microseconds."""
+
+_LEAD_US = st.integers(min_value=0, max_value=1_000_000)
+"""The first frame's distance after the file's start, in microseconds."""
+
+
+def _seconds(microseconds: int) -> str:
+    """A time the way ffprobe prints it: seconds with six decimals."""
+    return f"{microseconds / 1_000_000:.6f}"
+
+
+def _fallback_index(packets: list[tuple[str, str]], start_us: int) -> list[float]:
+    """The frame lines (ms) of the index the ffprobe fallback writes for
+    ``packets`` — (time, flags) as ffprobe lists them — on a file that starts
+    at ``start_us``.  Only ``subprocess.run`` is replaced: mkvextract refuses
+    the file, ffprobe answers a report built from the arguments."""
+    report = json.dumps({
+        "packets": [{"pts_time": time, "flags": flags} for time, flags in packets],
+        "format":  {"start_time": _seconds(start_us)},
+    })
+
+    def _run(cmd: list, **kwargs: object) -> MagicMock:
+        result = MagicMock()
+        if cmd and str(cmd[0]) == "mkvextract":
+            raise subprocess.CalledProcessError(1, cmd, stderr=b"not an mkv")
+        result.returncode = 0
+        result.stdout     = report
+        result.stderr     = ""
+        return result
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         output = Path(tmp_dir) / TIMESTAMPS_FILENAME
-
-        def _mock_run(cmd: list, **kwargs: object) -> MagicMock:
-            result = MagicMock()
-            if cmd and str(cmd[0]) == "mkvextract":
-                import subprocess as _sp
-                raise _sp.CalledProcessError(1, cmd, stderr=b"not an mkv")
-            result.returncode = 0
-            result.stdout     = stdout
-            result.stderr     = ""
-            return result
-
-        with patch("subprocess.run", side_effect=_mock_run):
-            _extract_timestamps(Path("source.mkv"), 0, output)
-
+        with patch("subprocess.run", side_effect=_run):
+            _extract_timestamps(Path("source.mov"), 0, output)
         lines = output.read_text(encoding="utf-8").splitlines()
+        values = parse_frame_timestamps(output)
+    assert lines[0] == "# timestamp format v2"
+    return values
 
-    # File must start with the v2 header
-    assert lines[0] == "# timestamp format v2", (
-        f"Expected '# timestamp format v2' header, got {lines[0]!r}"
-    )
 
-    # Each data line must be an integer millisecond value matching the input
-    data_lines = lines[1:]
-    assert len(data_lines) == len(pts_ms_values), (
-        f"Expected {len(pts_ms_values)} data lines, got {len(data_lines)}"
-    )
-    for i, (line, expected_ms) in enumerate(zip(data_lines, pts_ms_values)):
-        actual_ms = int(line)
-        assert actual_ms == expected_ms, (
-            f"Line {i+1}: expected {expected_ms}, got {actual_ms}"
-        )
+@settings(max_examples=200, deadline=None)
+@given(
+    distances=st.lists(_FRAME_DISTANCE_US, min_size=0, max_size=200),
+    start_us=_START_US,
+    lead_us=_LEAD_US,
+    rotation=st.integers(min_value=0, max_value=500),
+)
+def test_pts_conversion_correctness(
+    distances: list[int],
+    start_us: int,
+    lead_us: int,
+    rotation: int,
+) -> None:
+    """For any frame times, any file start time and any order ffprobe lists
+    the packets in, the ffprobe fallback's index holds each frame's time from
+    the file's start cut to whole milliseconds, in presentation order.
+
+    Bug guarded: the fallback stored ffprobe's raw packet ``pts`` — ticks of
+    the stream's time base, not the milliseconds the format promises — so on
+    a non-Matroska source every chunk window and the merged timeline came out
+    scaled by the time base, and absolute times dropped the first frames of a
+    file that does not start at zero.
+
+    **Validates: Requirements 3.1, 3.2, 6.3**
+    """
+    times_us = [start_us + lead_us]
+    for distance in distances:
+        times_us.append(times_us[-1] + distance)
+    shift  = rotation % len(times_us)
+    listed = times_us[shift:] + times_us[:shift]
+
+    lines = _fallback_index([(_seconds(time), "___") for time in listed], start_us)
+
+    assert lines == [(time - start_us) // 1000 for time in times_us]
 
 
 # ---------------------------------------------------------------------------
@@ -593,70 +616,46 @@ def test_pts_monotonicity(
 # ---------------------------------------------------------------------------
 # Feature: pts-preservation, Property 6: PTS accuracy
 
-@settings(max_examples=200, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(
-    pts_values=st.lists(
-        st.floats(
-            min_value=0.0,
-            max_value=86400.0,
-            allow_nan=False,
-            allow_infinity=False,
-        ),
-        min_size=1,
-        max_size=500,
-    )
+_TIMED_FRAMES = st.lists(
+    st.tuples(_FRAME_DISTANCE_US, st.booleans()),
+    min_size=1,
+    max_size=150,
 )
-def test_pts_accuracy(pts_values: list[float]) -> None:
-    """For any source video, the absolute difference between each merged output
-    frame's PTS and the corresponding source frame's PTS must be at most 1 ms
-    (the precision of '# timestamp format v2').
+"""Frames as (distance from the previous one in microseconds, discarded by
+ffprobe)."""
 
-    This property tests the round-trip accuracy of the PTS conversion:
-    source PTS (float seconds) → timestamps.txt (integer milliseconds) →
-    merged output PTS (integer milliseconds).
 
-    The maximum error is 1 ms because int(pts_seconds * 1000) truncates
-    sub-millisecond precision.
+@settings(max_examples=200, deadline=None)
+@given(frames=_TIMED_FRAMES, start_us=_START_US, lead_us=_LEAD_US)
+def test_pts_accuracy(
+    frames: list[tuple[int, bool]],
+    start_us: int,
+    lead_us: int,
+) -> None:
+    """For any frame times, every line of the ffprobe fallback's index lies
+    within one millisecond below its frame's time from the file's start —
+    never later, so the chunk window opened on the line holds its frame — and
+    a packet ffprobe flags as discarded takes no line.
+
+    Bug guarded: a line rounded up to the next millisecond opened the window
+    behind its own frame, and a discarded packet — outside the movie's
+    presentation, never decoded — left the index with one line more than any
+    decode scores.
 
     **Validates: Requirement 6.3**
     """
-    import tempfile
+    assume(any(not discarded for _, discarded in frames))
+    times_us: list[int] = []
+    for position, (distance, _) in enumerate(frames):
+        times_us.append(start_us + lead_us if position == 0 else times_us[-1] + distance)
+    packets = [
+        (_seconds(time), "_D_" if discarded else "___")
+        for time, (_, discarded) in zip(times_us, frames)
+    ]
 
-    from pyqenc.phases.extraction import _extract_timestamps
+    lines = _fallback_index(packets, start_us)
 
-
-    # The implementation receives integer ms values directly (from mkvextract or
-    # ffprobe with integer PTS format). The round-trip accuracy is exact — no
-    # float conversion occurs inside _extract_timestamps.
-    # Convert float seconds to integer ms here (as the caller would), then verify
-    # the file preserves them exactly.
-    pts_ms_values = sorted(int(v * 1000) for v in pts_values)
-
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        output = Path(tmp_dir) / "timestamps.txt"
-
-        stdout = "\n".join(str(v) for v in pts_ms_values) + "\n"
-
-        def _mock_run(cmd: list, **kwargs: object) -> MagicMock:
-            result = MagicMock()
-            if cmd and str(cmd[0]) == "mkvextract":
-                import subprocess as _sp
-                raise _sp.CalledProcessError(1, cmd, stderr=b"not an mkv")
-            result.returncode = 0
-            result.stdout     = stdout
-            result.stderr     = ""
-            return result
-
-        with patch("subprocess.run", side_effect=_mock_run):
-            _extract_timestamps(Path("source.mkv"), 0, output)
-
-        lines = output.read_text(encoding="utf-8").splitlines()
-        data_lines = lines[1:]  # skip header
-
-    assert len(data_lines) == len(pts_ms_values)
-
-    for i, (line, expected_ms) in enumerate(zip(data_lines, pts_ms_values)):
-        actual_ms = int(line)
-        assert actual_ms == expected_ms, (
-            f"Frame {i}: round-trip failed — expected {expected_ms}ms, got {actual_ms}ms"
-        )
+    kept = [time for time, (_, discarded) in zip(times_us, frames) if not discarded]
+    assert lines == [(time - start_us) // 1000 for time in kept]
+    for line, time in zip(lines, kept):
+        assert line * 1000 <= time - start_us < line * 1000 + 1000

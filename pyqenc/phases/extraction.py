@@ -25,6 +25,7 @@ import shutil
 import subprocess
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, ClassVar, TypeIs, assert_never
 
@@ -258,6 +259,14 @@ def streams_filter_plain_regex(
 # (mkvextract first, ffprobe fallback — tmp-then-rename)
 # ---------------------------------------------------------------------------
 
+_FFPROBE_DISCARD_FLAG = "D"
+"""ffprobe's packet-flag letter for a packet outside the movie's presentation —
+never decoded, so never a frame of the per-frame PTS index."""
+
+_FFPROBE_NOT_AVAILABLE = "N/A"
+"""ffprobe's text for a fact the container does not declare."""
+
+
 def _expected_index_path(work_dir: Path) -> Path:
     """The per-frame PTS index location — the single owning site."""
     return work_dir / EXTRACTED_DIR / TIMESTAMPS_FILENAME
@@ -275,13 +284,16 @@ def _extract_timestamps(
 ) -> None:
     """Extract per-frame PTS values from source and write the index file.
 
-    Tries ``mkvextract timecodes_v2`` first (native format, already sorted,
-    plus a trailing end-of-stream entry at full precision). Falls back to
-    ``ffprobe packet=pts`` for non-MKV containers or when mkvextract is
-    unavailable — in that case values are sorted ascending. Both writers
-    produce frame lines only (one per frame/packet); the frame-count parser
-    recognises mkvextract's fractional trailing marker as the end-of-stream
-    entry, not a frame.
+    Tries ``mkvextract timecodes_v2`` first (the container's own millisecond
+    timecodes, already sorted, plus a trailing end-of-stream entry at full
+    precision — the entry the frame-count parser leaves out as the
+    end-of-stream marker). Falls back to ``ffprobe`` for non-MKV containers or
+    when mkvextract is unavailable: each frame's time is read as seconds and
+    written as whole milliseconds, truncated so the value is never later than
+    its frame, and counted from the file's start time — the timeline ffmpeg's
+    input-side ``-ss`` seeks in, which opens every chunk window. A packet
+    ffprobe flags as discarded lies outside the movie's presentation and is
+    never decoded, so it takes no line. The fallback writes frame lines only.
 
     Both paths use the ``.tmp``-then-rename protocol for atomicity.
 
@@ -292,7 +304,7 @@ def _extract_timestamps(
 
     Raises:
         subprocess.CalledProcessError: If both mkvextract and ffprobe fail.
-        ValueError: If ffprobe output is empty or contains unparseable lines.
+        ValueError: If ffprobe's output is unreadable or holds no frame.
         OSError: If the output file cannot be written.
     """
     tmp = output.parent / f"{output.stem}{TEMP_SUFFIX}"
@@ -318,13 +330,16 @@ def _extract_timestamps(
         logger.debug("mkvextract timecodes_v2 failed (%s), falling back to ffprobe", exc)
         tmp.unlink(missing_ok=True)
 
-    # --- Attempt 2: ffprobe packet=pts fallback ---
+    # --- Attempt 2: ffprobe fallback ---
+    # The section options come first: ffprobe applies -show_entries only to the
+    # sections enabled before it.
     ffprobe_cmd: list[str | os.PathLike] = [
         "ffprobe", "-v", "error",
         "-select_streams", str(video_track_id),
         "-show_packets",
-        "-show_entries", "packet=pts",
-        "-of", "csv=print_section=0",
+        "-show_format",
+        "-show_entries", "packet=pts_time,flags:format=start_time",
+        "-print_format", "json",
         source,
     ]
     logger.debug("Extracting timestamps via ffprobe: %s", source.name)
@@ -337,29 +352,32 @@ def _extract_timestamps(
         )
         raise
 
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if not lines:
-        msg = f"ffprobe returned empty output for timestamps from {source.name}"
+    # Exact text arithmetic: the cut to whole milliseconds never depends on
+    # float rounding at the millisecond boundary.
+    try:
+        report     = json.loads(result.stdout)
+        start_time = report.get("format", {}).get("start_time", _FFPROBE_NOT_AVAILABLE)
+        start      = Decimal(0) if start_time == _FFPROBE_NOT_AVAILABLE else Decimal(start_time)
+        pts_ms     = sorted(
+            int((Decimal(packet["pts_time"]) - start) * 1000)
+            for packet in report["packets"]
+            if _FFPROBE_DISCARD_FLAG not in packet.get("flags", "")
+        )
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
+        msg = f"ffprobe reported no usable frame times for {source.name}: {exc}"
+        logger.critical(msg)
+        raise ValueError(msg) from exc
+    if not pts_ms:
+        msg = f"ffprobe returned no video frames for timestamps from {source.name}"
         logger.critical(msg)
         raise ValueError(msg)
-
-    pts_ms: list[int] = []
-    for line in lines:
-        try:
-            pts_ms.append(int(line))
-        except (ValueError, OverflowError) as exc:
-            msg = f"Unparseable PTS line from ffprobe: {line!r} — {exc}"
-            logger.critical(msg)
-            raise ValueError(msg) from exc
-
-    pts_ms.sort()
 
     with tmp.open("w", encoding="utf-8") as fh:
         fh.write("# timestamp format v2\n")
         for ms in pts_ms:
             fh.write(f"{ms}\n")
     tmp.replace(output)
-    logger.debug("Timestamps written via ffprobe fallback: %d entries → %s", len(pts_ms), output.name)
+    logger.debug("Timestamps written via ffprobe fallback: %d frames → %s", len(pts_ms), output.name)
 
 
 # ---------------------------------------------------------------------------

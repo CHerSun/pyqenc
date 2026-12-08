@@ -18,15 +18,20 @@ Covers:
 - ``extraction.yaml``: persisted on execute, loaded on reuse (no re-probe),
   Identity-key mismatch: fatal without --force, wipe + re-derive with it (X-2)
 - Result payload: stream objects plus the interim legacy views
-- ``_extract_timestamps``: correct header and integer-ms values per line
+- ``_extract_timestamps``: the ffprobe fallback's index — whole milliseconds
+  from the file's start, one line per decoded frame
 """
 
+import json
 import os
 import subprocess as _subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 
 from pyqenc.app_config import load_app_config
@@ -48,6 +53,7 @@ from pyqenc.utils.ffmpeg_runner import (
     compose_command,
 )
 from pyqenc.utils.long_path import LongPath
+from pyqenc.utils.timestamps import parse_frame_timestamps
 from pyqenc.utils.yaml_utils import write_yaml_atomic
 
 _APP_CONFIG = load_app_config(default_only=True)
@@ -260,62 +266,142 @@ class TestEnumerateStreams:
 
 
 # ---------------------------------------------------------------------------
-# 2.1  _extract_timestamps format (real public helper at its subprocess boundary)
+# 2.1  _extract_timestamps — the ffprobe fallback (the helper at its subprocess boundary)
 # ---------------------------------------------------------------------------
 
-def _make_ffprobe_stdout(pts_ms_values: list[int]) -> str:
-    """Build a fake ffprobe stdout string from a list of integer-ms PTS values."""
-    return "\n".join(str(v) for v in pts_ms_values) + "\n"
+def _ffprobe_report(packets: list[tuple[str, str]], start_time: str = "0.000000") -> str:
+    """A fake ffprobe JSON report: each video packet as ffprobe lists it —
+    ``pts_time`` in seconds and its flags — plus the file's start time."""
+    return json.dumps({
+        "packets": [{"pts_time": time, "flags": flags} for time, flags in packets],
+        "format":  {"start_time": start_time},
+    })
+
+
+def _fallback_run(report: str) -> Callable[..., MagicMock]:
+    """A ``subprocess.run`` stand-in for the index writer's shells-out:
+    mkvextract refuses the file, ffprobe answers ``report``."""
+    def _run(cmd: list, **kwargs: object) -> MagicMock:
+        result = MagicMock()
+        if cmd and str(cmd[0]) == "mkvextract":
+            raise _subprocess.CalledProcessError(1, cmd, stderr=b"not an mkv")
+        result.returncode = 0
+        result.stdout     = report
+        result.stderr     = ""
+        return result
+
+    return _run
+
+
+def _fallback_index(packets: list[tuple[str, str]], start_time: str = "0.000000") -> list[float]:
+    """Run the index writer on ``packets`` — (time, flags) as ffprobe lists
+    them, for a file starting at ``start_time`` — and return its frame lines
+    (ms) through the public parser; the header line is checked on the way."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        output = Path(tmp_dir) / TIMESTAMPS_FILENAME
+        with patch("subprocess.run", side_effect=_fallback_run(_ffprobe_report(packets, start_time))):
+            _extract_timestamps(Path("source.mov"), 0, output)
+        assert output.read_text(encoding="utf-8").splitlines()[0] == "# timestamp format v2"
+        return parse_frame_timestamps(output)
 
 
 class TestExtractTimestampsFormat:
-    """_extract_timestamps writes correct header and integer ms values per line.
+    """The ffprobe fallback of the per-frame PTS index: whole milliseconds
+    counted from the file's start, one line per decoded frame, in presentation
+    order.
 
-    The implementation tries mkvextract first; tests make it fail so the
-    ffprobe fallback path is exercised. ffprobe returns integer PTS values
-    (milliseconds) directly — no float-to-int conversion in the test layer.
+    The implementation tries mkvextract first; these tests make it refuse the
+    file, so the fallback runs on the report ffprobe gives for a non-Matroska
+    container — packet times in seconds. (Its raw ``pts`` would be ticks of
+    the stream's time base, which are milliseconds only on Matroska.)
     """
 
-    def _mock_run(self, pts_ms: list[int]) -> object:
-        """Return a patch side_effect: mkvextract fails, ffprobe returns integer ms."""
-        stdout = _make_ffprobe_stdout(pts_ms)
+    _FRAMES: ClassVar[list[tuple[str, str]]] = [
+        ("0.000000", "K__"),
+        ("0.016667", "___"),
+        ("0.033333", "___"),
+        ("0.050000", "___"),
+        ("0.066667", "___"),
+    ]
 
-        def _side_effect(cmd: list, **kwargs: object) -> MagicMock:
-            result = MagicMock()
-            if cmd and str(cmd[0]) == "mkvextract":
-                raise _subprocess.CalledProcessError(1, cmd, stderr=b"not an mkv")
-            result.returncode = 0
-            result.stdout     = stdout
-            result.stderr     = ""
-            return result
+    def test_times_are_written_as_whole_milliseconds(self) -> None:
+        """Bug prevented (TODO §192): the fallback stored ffprobe's raw
+        ``pts`` under a header that promises milliseconds, so every reader
+        scaled a non-Matroska source's timeline by its time base — the merged
+        output came out 15 times too long on a 1/15360 s file. Packet times
+        read as seconds must come out as whole milliseconds."""
+        assert _fallback_index(self._FRAMES) == [0.0, 16.0, 33.0, 50.0, 66.0]
 
-        return _side_effect
+    def test_fractional_milliseconds_are_cut_not_rounded(self) -> None:
+        """A line must never be later than its frame: the chunk window that
+        opens on the line would start after the frame and skip it — at 60 fps
+        a rounded-up 17 does that to the frame at 16.667 ms."""
+        assert _fallback_index([("0.016667", "___"), ("0.029000", "___")]) == [16.0, 29.0]
 
-    def test_header_is_timestamp_format_v2(self, tmp_path: Path) -> None:
-        output = tmp_path / TIMESTAMPS_FILENAME
-        with patch("subprocess.run", side_effect=self._mock_run([0, 42, 83])):
-            _extract_timestamps(Path("source.mkv"), 0, output)
-        lines = output.read_text(encoding="utf-8").splitlines()
-        assert lines[0] == "# timestamp format v2"
+    def test_times_count_from_the_files_start(self) -> None:
+        """Bug prevented (TODO §192): absolute container times on a file that
+        does not start at zero — ffmpeg's input-side ``-ss`` counts from the
+        file's start time, so the first chunk window opened behind the file's
+        first frame and dropped it."""
+        packets = [("0.016016", "K__"), ("0.032682", "___"), ("0.049349", "___")]
+        assert _fallback_index(packets, start_time="0.016016") == [0.0, 16.0, 33.0]
 
-    def test_values_are_integer_ms(self, tmp_path: Path) -> None:
-        output = tmp_path / TIMESTAMPS_FILENAME
-        with patch("subprocess.run", side_effect=self._mock_run([0, 42, 83, 125])):
-            _extract_timestamps(Path("source.mkv"), 0, output)
-        lines = output.read_text(encoding="utf-8").splitlines()
-        assert [int(line) for line in lines[1:]] == sorted([0, 42, 83, 125])
+    def test_a_discarded_packet_takes_no_line(self) -> None:
+        """Bug prevented (TODO §192): a sample outside the movie's edit list —
+        ffprobe flags it discarded and no decoder presents it — was listed as
+        a frame, so the index held one line more than any decode scores and
+        the content scoring refused the source."""
+        packets = [("0.000000", "K__"), ("0.016667", "___"), ("0.033333", "_D_")]
+        assert _fallback_index(packets) == [0.0, 16.0]
+
+    def test_lines_follow_the_presentation_order(self) -> None:
+        """ffprobe lists packets as they sit in the file — decode order for
+        B-frame content; the index is in presentation order, ascending."""
+        packets = [("0.033333", "___"), ("0.000000", "K__"), ("0.016667", "___")]
+        assert _fallback_index(packets) == [0.0, 16.0, 33.0]
 
     def test_output_file_created(self, tmp_path: Path) -> None:
         output = tmp_path / TIMESTAMPS_FILENAME
-        with patch("subprocess.run", side_effect=self._mock_run([0, 42])):
-            _extract_timestamps(Path("source.mkv"), 0, output)
+        with patch("subprocess.run", side_effect=_fallback_run(_ffprobe_report(self._FRAMES))):
+            _extract_timestamps(Path("source.mov"), 0, output)
         assert output.exists()
 
     def test_tmp_file_not_left_behind(self, tmp_path: Path) -> None:
         output = tmp_path / TIMESTAMPS_FILENAME
-        with patch("subprocess.run", side_effect=self._mock_run([0, 42])):
-            _extract_timestamps(Path("source.mkv"), 0, output)
+        with patch("subprocess.run", side_effect=_fallback_run(_ffprobe_report(self._FRAMES))):
+            _extract_timestamps(Path("source.mov"), 0, output)
         assert not (tmp_path / "timestamps.tmp").exists()
+
+    def test_ffprobe_failure_propagates_and_leaves_no_index(self, tmp_path: Path) -> None:
+        """ffprobe failing is fatal for the index: the process error is
+        re-raised and no file is written — the video row reports the failure
+        instead of a reader finding a missing or half-written index."""
+        output = tmp_path / TIMESTAMPS_FILENAME
+
+        def _failing_run(cmd: list, **kwargs: object) -> MagicMock:
+            if cmd and str(cmd[0]) == "mkvextract":
+                raise _subprocess.CalledProcessError(1, cmd, stderr=b"not an mkv")
+            raise _subprocess.CalledProcessError(2, cmd, stderr="ffprobe broke")
+
+        with (
+            patch("subprocess.run", side_effect=_failing_run),
+            pytest.raises(_subprocess.CalledProcessError),
+        ):
+            _extract_timestamps(Path("source.mov"), 0, output)
+        assert not output.exists()
+
+    def test_a_packet_without_a_time_fails_and_leaves_no_index(self, tmp_path: Path) -> None:
+        """A report with no readable frame time must not become an index: a
+        file with invented times is worse than none. The failure is the
+        phase's typed row error (``ValueError``), naming the source."""
+        output = tmp_path / TIMESTAMPS_FILENAME
+        report = json.dumps({"packets": [{"flags": "K__"}], "format": {"start_time": "0.000000"}})
+        with (
+            patch("subprocess.run", side_effect=_fallback_run(report)),
+            pytest.raises(ValueError, match="frame times"),
+        ):
+            _extract_timestamps(Path("source.mov"), 0, output)
+        assert not output.exists()
 
 
 # ---------------------------------------------------------------------------
