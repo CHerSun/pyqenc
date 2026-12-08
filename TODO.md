@@ -1244,6 +1244,27 @@ Found 2026-12-06 while reproducing 181.
 
 ---
 
+## 193. (low) A PCM surround track in Matroska declares no channel layout; a chain that folds it aborts the audio phase
+
+Found 2026-12-07 while checking the 7.1→5.1 fold on generated sources.
+
+Where and why:
+
+- ffprobe omits `channel_layout` for a PCM track in Matroska (`.mkv`, `.mka`). The same samples declare one in every other form tried: FLAC, AAC, AC-3, and PCM in a WAV.
+- `AudioStreamInfo.from_ffprobe` (`pyqenc/stream_model.py`) then falls back to the count token `<channels>.0`. It names a layout for one and two channels only; six and eight become `6.0` and `8.0`, which no fold is keyed for.
+
+Consequence, measured:
+
+- A chain with a fold (`to_stereo`, `peaknorm`, `aac`) on a six-channel PCM track: `ValueError: No downmix matrix for 6.0 → 2.0 with matrix='std'` leaves `execute_chain` uncaught and escapes `process_audio` — the audio phase records no outcome. Eight channels, the same with `8.0`. The same samples as FLAC: a two-channel AAC, phase completed.
+- The shipped chains have no fold, so the default config does not hit it: `aac` and `aac_night` encode the track as it is, and ffmpeg writes the result as `5.1` / `7.1` — it takes the default layout for the channel count when the source declares none.
+- Through `process_audio` on generated two-second sources; not tried through the CLI.
+
+Expected behaviour — layout: the default layout for the channel count, the one ffmpeg already assumes for that track; the folds address the canonical order by index anyway. Failure: a track a chain cannot handle ends in the phase's failure accounting, not in an uncaught exception.
+
+**Open:** approve the default-layout fallback.
+
+---
+
 ## Last known = 194
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
