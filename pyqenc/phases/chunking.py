@@ -19,11 +19,13 @@ import logging
 import os
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import ClassVar
 
 from pydantic import BaseModel
 lazy from scenedetect import ContentDetector, SceneManager, StatsManager
 lazy from scenedetect.backends.opencv import VideoStreamCv2
+lazy from scenedetect.common import FrameTimecode
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
@@ -482,6 +484,34 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _open_scorer_stream(source: Path) -> VideoStreamCv2:
+        """Open the source for the content scoring with frame numbers in decode order.
+
+        The library's stream numbers a frame from its timestamp, which on a
+        source whose frames are not evenly timed drifts from the decode: two
+        frames land under one number and another number is never used. The
+        trace needs one score per decoded frame, so this stream hands the
+        library the decoded-frame counter instead — the numbering the library
+        itself falls back to when it has no timestamp. The subclass is built
+        here, at call time, to keep the OpenCV import deferred to the scoring.
+
+        Args:
+            source: The source video file to open.
+
+        Returns:
+            The opened stream; the caller releases its ``capture``.
+        """
+        class _DecodeOrderedStream(VideoStreamCv2):
+            """``VideoStreamCv2`` whose frame numbers follow the decode order."""
+
+            @property
+            def position(self) -> FrameTimecode:
+                """The frame's position: its 0-based index in the decode."""
+                return FrameTimecode(max(self.frame_number - 1, 0), self.frame_rate)
+
+        return _DecodeOrderedStream(str(source))
+
+    @staticmethod
     def _content_scoring(
         stream:     ExtendedVideoStream,
         frame_count: int,
@@ -500,7 +530,10 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
         indices into that index. The decoder's own frame count is deliberately
         not consulted: the OpenCV backend estimates it from the container
         duration (the longest stream's, which can outlast the video), so on
-        some sources it differs from the frames actually decoded.
+        some sources it differs from the frames actually decoded. Frame
+        numbers follow the decode itself: the stream is opened through
+        :meth:`_open_scorer_stream`, so a source's uneven frame timing never
+        puts two frames under one number or leaves a number unused.
 
         Args:
             stream:      The source's extended video stream (reads the file).
@@ -536,7 +569,7 @@ class ChunkingPhase(Phase[ChunkingPhaseResult]):
             try:
                 # scenedetect's streams are no context managers and expose no
                 # close; the OpenCV backend's capture is released explicitly.
-                video = VideoStreamCv2(str(source))
+                video = ChunkingPhase._open_scorer_stream(source)
                 try:
                     manager.detect_scenes(video, show_progress=False)
                 finally:

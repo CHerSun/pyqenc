@@ -86,6 +86,7 @@ Some tests require sample video files to be present in the `samples/` directory:
 - `samples/sample-e2e.mkv` — built by `uv run python -m tests.fixtures.build_e2e_sample <real_video.mkv>` (see `samples/SAMPLES.md`)
 - `samples/sample-sunrise-4k.mkv`
 - `PYQENC_REAL_SAMPLE` — an environment variable naming a real, uncut video (any MKV you own) for the chunking smoke test in `tests/integration/test_chunking_scoring.py`: the whole `ChunkingPhase` over a real content decode; it needs cleanly produced real content, so it does not run on a built sample
+- `PYQENC_REAL_VFR_SAMPLE` — an environment variable naming a real video with uneven frame timing outside Matroska (a screen recording) for the uneven-timing test in the same file: the per-frame index from the real extraction and one real content decode
 
 Tests that require sample videos are automatically skipped if the files are not available.
 

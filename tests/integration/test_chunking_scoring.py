@@ -32,10 +32,17 @@ from pyqenc.stream_model import (
 )
 from pyqenc.utils.timestamps import count_frames, parse_frame_timestamps
 from pyqenc.utils.yaml_utils import load_model
-from tests.fixtures.video_fixtures import get_real_sample_path, real_sample_exists
+from tests.fixtures.extraction_fixtures import run_extraction
+from tests.fixtures.video_fixtures import (
+    get_real_sample_path,
+    get_real_vfr_sample_path,
+    real_sample_exists,
+    real_vfr_sample_exists,
+)
 
 _STUB_FP = SizedFingerprint(token="0" * 32, size=64)
 _SKIP = "PYQENC_REAL_SAMPLE does not name an existing video"
+_SKIP_VFR = "PYQENC_REAL_VFR_SAMPLE does not name an existing video"
 _APP_CONFIG = load_app_config(default_only=True)
 
 
@@ -162,3 +169,62 @@ class TestChunkingOnRealSample:
 
         assert reused.outcome == PhaseOutcome.REUSED
         assert [artifact.payload for artifact in reused.chunks] == chunks
+
+
+def _presented_frames(sample: Path) -> int:
+    """The video packets a decode presents — those ffprobe does not flag as
+    discarded (outside the movie's presentation)."""
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+         "-show_entries", "packet=flags", "-of", "csv=print_section=0", sample],
+        capture_output=True, text=True, check=True,
+    )
+    return sum("D" not in line for line in result.stdout.splitlines() if line.strip())
+
+
+@pytest.mark.skipif(not real_vfr_sample_exists(), reason=_SKIP_VFR)
+@pytest.mark.slow
+@pytest.mark.integration
+class TestChunkingOnUnevenlyTimedSample:
+    def test_phase_scores_every_frame_of_an_unevenly_timed_sample(self, tmp_path):
+        """Bug prevented (TODO §174): scores keyed by the decoder's own frame
+        numbers, which it derives from timestamps — on a source whose frames
+        are not evenly timed those numbers drift from the decode, and the
+        phase failed on the first one the decoder skipped.
+
+        Given the pipeline's own inputs over a real unevenly timed source
+        outside Matroska — the per-frame index from the real extraction (the
+        ffprobe fallback: one line per frame a decode presents) — one real
+        decode scores every frame: the phase completes, its chunk windows
+        cover the index exactly, and every window opens on its frame's
+        indexed PTS."""
+        sample = get_real_vfr_sample_path()
+        fps, duration = _probe(sample)
+        work_dir = tmp_path / "work"
+
+        extracted = run_extraction(sample, work_dir)
+        index = extracted.timestamps_path
+        assert index is not None, f"extraction produced no per-frame index: {extracted.message}"
+        frame_count = count_frames(index)
+        assert frame_count is not None, "extraction wrote an index the pipeline cannot read"
+        assert frame_count == _presented_frames(sample), "the index lists exactly the decoded frames"
+
+        stream = _real_stream(sample, fps, duration, frame_count)
+        result = _phase(work_dir, stream).run(dry_run=False)
+
+        assert result.outcome == PhaseOutcome.COMPLETED, result.message
+        chunks = [artifact.payload for artifact in result.chunks]
+        assert sum(chunk.frame_count for chunk in chunks) == frame_count
+        assert chunks[-1].end_timestamp == duration
+
+        sidecar = load_model(work_dir / "chunking.yaml", ChunkingSidecar)
+        assert sidecar is not None, "a completed detection persists its boundaries"
+        frames = [record.frame for record in sidecar.scenes]
+        assert frames[0] == 0 and frames == sorted(frames)
+        assert [chunk.frame_count for chunk in chunks] == [
+            later - earlier for earlier, later in zip(frames, frames[1:] + [frame_count])
+        ]
+        pts_ms = parse_frame_timestamps(index)
+        assert [chunk.start_timestamp for chunk in chunks] == [
+            pts_ms[frame] / 1000.0 for frame in frames
+        ]

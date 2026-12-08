@@ -8,7 +8,8 @@ Covers the window model (spec ``2026-09-25 file-stream-model``, Req 4/9.4):
   reuse from ``chunking.yaml`` without re-scoring, absent → pending,
   parameter change → re-detect, zero boundaries → whole-video single chunk
 - the content trace's frame axis: the pipeline's PTS index decides the
-  frame count, never a count derived from the decoder
+  frame count, never a count derived from the decoder; frames are numbered by
+  the decode itself, so uneven frame timing loses no frame
 
 The phase tests go through ``ChunkingPhase.run()``.  Only the decode
 boundary is replaced — scenedetect's classes by fakes that return a designed
@@ -17,11 +18,14 @@ derivation run live in every test.
 """
 
 import logging
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from pyqenc.app_config import AppConfig, load_app_config
 from pyqenc.app_metrics import NoOpAppMetricsCollector
@@ -108,12 +112,22 @@ def _step_trace() -> list[float]:
     return trace
 
 
-def _write_pts_index(work_dir: Path, frame_count: int = _FRAME_COUNT, first_ms: int = 0) -> None:
-    """Write the extraction PTS index (ms-quantized grid, no end marker); the
-    first frame's PTS is ``first_ms`` — a stream need not start at zero."""
+def _write_pts_index(
+    work_dir: Path,
+    frame_count: int = _FRAME_COUNT,
+    first_ms: int = 0,
+    times_ms: list[float] | None = None,
+) -> None:
+    """Write the extraction PTS index (no end marker): a ms-quantized grid
+    whose first frame's PTS is ``first_ms`` — a stream need not start at
+    zero — or, given ``times_ms``, those per-frame times."""
     index_dir = work_dir / "extracted"
     index_dir.mkdir(parents=True, exist_ok=True)
-    lines = [f"{first_ms + round(i * _FRAME_PERIOD_MS)}" for i in range(frame_count)]
+    lines = (
+        [str(round(time)) for time in times_ms]
+        if times_ms is not None
+        else [f"{first_ms + round(i * _FRAME_PERIOD_MS)}" for i in range(frame_count)]
+    )
     (index_dir / "timestamps.txt").write_text(
         "# timestamp format v2\n" + "\n".join(lines) + "\n", encoding="utf-8",
     )
@@ -305,6 +319,67 @@ class TestContentScoringFrameAxis:
         assert result.outcome == PhaseOutcome.FAILED
         assert "frame 6 and beyond" in result.message
         assert not (tmp_path / "chunking.yaml").exists()
+
+    def test_uneven_frame_timing_scores_every_frame(self, tmp_path):
+        """Bug prevented (TODO §174): scores taken under the decoder's own
+        frame numbers, which it derives from timestamps — on a source whose
+        frames are not evenly timed those numbers drift from the decode (here
+        frames 12 and 13 share number 12 and number 20 is never used), so the
+        phase refused a source it could have scored. Every decoded frame must
+        carry a score whatever the timing: the phase completes and its
+        windows cover the index exactly."""
+        frame_count = 24
+        # 24 frames on a 41.708 ms grid with the 21st a frame longer; the
+        # decoder reports the average rate, 23.017 fps against the nominal.
+        times_ms = [
+            frame * _FRAME_PERIOD_MS + (_FRAME_PERIOD_MS if frame > 20 else 0.0)
+            for frame in range(frame_count)
+        ]
+        average_rate = frame_count / ((times_ms[-1] - times_ms[0] + _FRAME_PERIOD_MS) / 1000)
+        _write_pts_index(tmp_path, times_ms=times_ms)
+        phase = _make_phase(
+            tmp_path, _stream(frame_count=frame_count, duration=(times_ms[-1] + _FRAME_PERIOD_MS) / 1000),
+        )
+
+        with fake_decode([2.0] * frame_count, times_ms, frame_rate=average_rate):
+            result = phase.run(dry_run=False)
+
+        assert result.outcome == PhaseOutcome.COMPLETED, result.message
+        assert FakeCapture.releases == 1
+        assert sum(artifact.payload.frame_count for artifact in result.chunks) == frame_count
+
+
+_FRAME_LENGTHS = st.lists(st.integers(min_value=1, max_value=4), min_size=2, max_size=40)
+"""Each frame's length in frame periods — 1 is an evenly timed frame."""
+
+_REPORTED_RATES = st.floats(min_value=1.0, max_value=120.0, allow_nan=False, allow_infinity=False)
+"""The frame rate the decoder's stream reports."""
+
+
+@settings(max_examples=100, deadline=None)
+@given(lengths=_FRAME_LENGTHS, reported_rate=_REPORTED_RATES)
+def test_uneven_timing_always_scores_every_frame(lengths: list[int], reported_rate: float):
+    """Property: for any frame timing and any frame rate the decoder reports,
+    the phase scores every frame of the PTS index — it completes and its
+    windows cover the source exactly.
+
+    Bug guarded (TODO §174): frame numbers taken from the decoder, which
+    derives them from timestamps, left numbers unused on an unevenly timed
+    source and the phase failed on the first of them.
+
+    **Validates: file-stream-model Req 4/9.4 — the trace is indexed by the
+    pipeline's frames, whatever the decoder's numbering**
+    """
+    times_ms = [sum(lengths[: frame + 1]) * _FRAME_PERIOD_MS for frame in range(len(lengths))]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        work_dir = Path(tmp_dir)
+        _write_pts_index(work_dir, times_ms=times_ms)
+        stream = _stream(frame_count=len(lengths), duration=(times_ms[-1] + _FRAME_PERIOD_MS) / 1000)
+        with fake_decode([2.0] * len(lengths), times_ms, frame_rate=reported_rate):
+            result = _make_phase(work_dir, stream).run(dry_run=False)
+
+    assert result.outcome == PhaseOutcome.COMPLETED, result.message
+    assert sum(artifact.payload.frame_count for artifact in result.chunks) == len(lengths)
 
 
 # ---------------------------------------------------------------------------

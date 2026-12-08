@@ -1079,28 +1079,6 @@ Questions to think about:
 
 ---
 
-## 174. Fast chunking fails on a source where scenedetect's frame numbers collide (one frame in three unscored)
-
-Found 2026-11-27 while preparing review videos; not run through the pipeline — shown on the first 5 seconds of the source with the same classes and calls the scorer makes.
-
-Where and why (the 107-minute 10-bit HEVC sample — five audio tracks, three subtitle tracks, a second `mjpeg` video stream):
-
-- scenedetect's OpenCV backend derives a frame's number from OpenCV's `CAP_PROP_POS_MSEC` (the timestamp), rounded to the frame rate. On this source OpenCV reports every timestamp half a frame late: 21, 63, 104, 146 ms for frames whose container pts are 0, 42, 83, 125 ms. At 24 fps that rounds to 1, 2, 2, 4, 5, 5, 7, 8, 8…
-- So two consecutive frames get the same number and the next number is never used. In the stats manager one frame in three has no score, frame 1 among them; of a colliding pair the later frame overwrites the earlier one.
-- The content scoring (`ChunkingPhase._content_scoring`) asks for frame 1 and raises RecoveryError ("The content decoder scored no frame 1 of the N frames in the PTS index") — the chunking phase fails on this source.
-- Not reproduced on the other samples (h264 1080p24 and two HEVC 23.976): their numbers run 0, 1, 2, 3… What makes OpenCV offset the timestamps on this file is not established — its container start (0) and whole-millisecond pts look like the others'.
-- Bycatch: the research census's content trace for this sample is the collided one (102,517 distinct frame numbers for 153,776 frames); every census figure computed from it is off.
-
-What works: keying the scores by the decoded-frame counter (`CAP_PROP_POS_FRAMES` − 1) instead of the timestamp. Every frame scored (checked on 5 seconds), and on two other samples the scores are identical to the timestamp-keyed decode (119 of 119 each).
-
-Questions to think about:
-
-- Where the fix lives: a `VideoStreamCv2` subclass in prod whose `position` is the counter (it is an overridable property), a wrapper around `detect_scenes`, or the PyAV backend (a new dependency — `dependencies.md`).
-- Whether the scorer should not depend on the library's frame numbering at all — frames fed from an ffmpeg pipe, counted by the pipeline.
-- Keep the exact-frame-count guard as it is: it is what turns this into a loud failure instead of a silently wrong trace.
-
----
-
 ## 175. A very fine-detailed measurement graph
 
 Current graph is nice overall, but sometimes I need to see the chunks and measured quality inside them - to better understand how to split.
@@ -1281,7 +1259,7 @@ Found 2026-12-06 while reproducing 181.
 
 ---
 
-## Last known = 191
+## Last known = 194
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
