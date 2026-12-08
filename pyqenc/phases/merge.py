@@ -641,10 +641,11 @@ class MergePhase(Phase[MergePhaseResult]):
     def _live_verdict(self, metrics: MeasuredMetrics) -> bool:
         """The live pass/fail against the verdict targets (Req 51).
 
-        Fixed runs carry no verdict reference — ``True`` with
-        empty targets is the vacuous truth.
+        Funding-aware: hard targets gate, funded soft misses pass (spec
+        2026-12-08 soft-target-funding). Fixed runs carry no verdict
+        reference — ``True`` with empty targets is the vacuous truth.
         """
-        return not QualitySearch.failed_targets(metrics, self._verdict_targets())
+        return QualitySearch.funding_verdict(metrics, self._verdict_targets())
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
@@ -1310,10 +1311,15 @@ class MergePhase(Phase[MergePhaseResult]):
         """
         if fixed_quality:
             return
+        funded_pass = QualitySearch.funding_verdict(metrics_dict, quality_targets)
         missed: list[str] = []
         for target in quality_targets:
             value = metrics_dict.get(target.identity)
             if value is not None and value < target.value:
+                # A funded miss on a passing verdict is by design, not a
+                # failure — the deficit stays visible in the summary table.
+                if funded_pass and target.soft:
+                    continue
                 missed.append(
                     f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
                     f"(target ≥ {fmt_metric_value(target.value)})"

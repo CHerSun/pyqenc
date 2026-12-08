@@ -14,6 +14,7 @@ from pyqenc.models import (
     Resolution,
     Strategy,
     join_filter_chain,
+    targets_as_strings,
 )
 from pyqenc.quality_metrics import MetricStatKey
 
@@ -53,6 +54,33 @@ class TestQualityTarget:
         """Test parsing invalid statistic raises ValueError."""
         with pytest.raises(ValueError, match="Invalid quality target format"):
             QualityTarget.parse("vmaf-invalid:95")
+
+    def test_parse_soft_marker(self):
+        """A ~ value prefix parses as a soft target; a bare value stays hard.
+
+        Guards the spec 2026-12-08 soft-target-funding marker: silently
+        dropping it would turn every declared-soft run into a hard run.
+        """
+        soft = QualityTarget.parse("vmaf-min:~95")
+        hard = QualityTarget.parse("vmaf-min:95")
+        assert (soft.value, soft.soft) == (95.0, True)
+        assert (hard.value, hard.soft) == (95.0, False)
+
+    def test_soft_marker_round_trips_through_serialization(self):
+        """targets_as_strings re-emits the ~ marker and reparses identically.
+
+        The persisted form feeds plan fingerprints — a lost marker would
+        reuse stale outputs judged under the wrong strictness.
+        """
+        targets = [QualityTarget.parse("ssim-med:98.5"), QualityTarget.parse("vmaf-min:~92.7")]
+        strings = targets_as_strings(targets)
+        assert "vmaf-min:~92.7" in strings
+        assert [QualityTarget.parse(s) for s in strings] == targets
+
+    def test_parse_invalid_soft_value(self):
+        """A ~ marker with a non-numeric value raises the format error."""
+        with pytest.raises(ValueError, match="Invalid quality target format"):
+            QualityTarget.parse("vmaf-min:~ninety")
 
 
 class TestCropParams:
