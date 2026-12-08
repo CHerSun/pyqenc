@@ -105,6 +105,30 @@ NOTE: If you have multiple encoding strategies - those targets will not only aff
 
 ---
 
+## Soft targets and funding
+
+A `~` prefix on a target's value (`vmaf-min:~92.7`) marks it **soft**: its bar
+may be missed by a fundable amount, while hard targets gate unconditionally.
+This exists for the skewed case — one metric structurally unreachable on some
+content (vmaf floors on dark or grainy scenes are the classic) used to drag
+those chunks' search all the way to the quality floor, parking a huge file
+next to its CRF 16–20 siblings.
+
+A soft miss passes when two normalized numbers agree: its **cost**
+(`shortfall / comparison_range`, the worst soft miss) fits the **budget** —
+the mean of the passing targets' surplus contributions, each capped at one
+comparison range, the total at 1.0. Two guards bound the mechanism: a miss
+deeper than the **allowance** (`max(1, min(comparison_range, 100 − bar))`
+raw points) is structural and never fundable, and no budget exists while any
+hard target fails. Funded attempts and winners are visible as `≈` states (a
+`fund` column in the winning-limiter distribution) with their deficits shown —
+they are not SUBOPTIMAL. Simulation over 913 recorded chunks (two sources)
+shaped the defaults: mean budget / worst-miss cost lands skewed chunks in the
+9–12 CRF band under `high`, with the worst funded vmaf-min miss at −5.0.
+
+Shipped profiles carry no `~` — softness is opt-in per target or per profile
+layer, in any composition.
+
 ## Winning-limiter distribution
 
 At the end of the encoding phase `pyqenc` prints a per-strategy summary that groups every chunk's winning attempt by its **limiter** — the target that decided the outcome for that chunk: the tightest satisfied target on a passing chunk, or the worst-missed target on a chunk whose search ended without a pass. The per-attempt `•`/`✘` markers aggregate into this table. It is also persisted in `encoding.yaml` and re-printed verbatim on fully-reused runs.

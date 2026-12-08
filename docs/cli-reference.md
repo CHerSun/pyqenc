@@ -181,6 +181,20 @@ Config search order (first found wins):
 `--targets` accepts either form; raw pairs parse first, and a value that is
 neither valid pairs nor a profile name fails listing the available profiles.
 
+### Soft targets
+
+A `~` prefix on a pair's value (`vmaf-min:~92.7`, also valid in
+`target_profiles` entries) marks the target **soft**: its bar may be missed by
+a fundable amount. Hard targets (no marker) gate unconditionally. A soft miss
+passes when its normalized shortfall (`shortfall / comparison_range`) stays
+within its allowance — `max(1, min(comparison_range, 100 − bar))` raw points —
+and does not exceed the funding budget aggregated from the passing targets'
+surpluses (mean of per-target contributions, each capped at one
+`comparison_range`, the total capped at 1.0). Funded attempts and winners log
+with the `≈` glyph and appear as a `fund ≈` state in the winning-limiter
+distribution; unfunded and beyond-allowance misses behave as ordinary misses.
+See [quality-targeting.md](quality-targeting.md) for the reasoning.
+
 ### Target profiles
 
 Named bundles of targets defined in `encoding.target_profiles` (dict-merged
