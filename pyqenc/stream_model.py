@@ -966,8 +966,9 @@ class MergedVideo(BaseModel):
         strategy:     The strategy the output was merged from.
         output_path:  The output's materialized location.
         frame_count:  Measured frame count; ``None`` until measured.
-        metrics:      The full measured set of the output.
-        targets_met:  Whether quality targets were met.
+        metrics:      The full measured set of the output — the verdict is
+                      computed live from it (``QualitySearch.verdict``),
+                      never carried here.
         plot_path:    The quality plot PNG, when produced.
     """
 
@@ -978,7 +979,6 @@ class MergedVideo(BaseModel):
     output_path:  LongPathYaml
     frame_count:  int | None = None
     metrics:      MeasuredMetricsYaml = Field(default_factory=MeasuredMetrics)
-    targets_met:  bool             = False
     plot_path:    LongPathYaml | None = None
 
     def display_name(self) -> str:

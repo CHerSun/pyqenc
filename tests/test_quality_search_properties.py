@@ -13,7 +13,7 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from pyqenc.models import QualityTarget
-from pyqenc.quality import QualitySearch, _score_attempt
+from pyqenc.quality import QualitySearch, QualityVerdict, _score_attempt
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 # ---------------------------------------------------------------------------
@@ -541,7 +541,7 @@ class TestQualitySearchProperties:
 
 
 class TestFundingVerdictProperties:
-    """Invariants of the funding verdict (spec 2026-12-08 soft-target-funding).
+    """Invariants of the verdict taxonomy (spec 2026-12-08 soft-target-funding).
 
     Guards the two-sided safety of funded soft misses through the public
     verdict: no hard failure is ever funded, no beyond-allowance miss is
@@ -566,7 +566,7 @@ class TestFundingVerdictProperties:
     )
     def test_hard_miss_is_never_funded(self, ssim, vmin):
         """While the hard target is below its bar, no voucher amount passes."""
-        assert QualitySearch.funding_verdict(self._metrics(ssim, vmin), self.TARGETS) is False
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS) is QualityVerdict.MISS
 
     @given(
         ssim=st.floats(min_value=98.5, max_value=100.0),
@@ -574,7 +574,7 @@ class TestFundingVerdictProperties:
     )
     def test_beyond_allowance_miss_is_never_funded(self, ssim, vmin):
         """A soft miss deeper than the allowance (7.3 points here) stays a failure."""
-        assert QualitySearch.funding_verdict(self._metrics(ssim, vmin), self.TARGETS) is False
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS) is QualityVerdict.MISS
 
     @given(
         ssim_a=st.floats(min_value=90.0, max_value=100.0),
@@ -585,6 +585,6 @@ class TestFundingVerdictProperties:
     def test_verdict_is_monotone_in_every_metric(self, ssim_a, vmin_a, ssim_b, vmin_b):
         """Improving any metric never flips a pass to a fail."""
         assume(ssim_a <= ssim_b and vmin_a <= vmin_b)
-        weaker = QualitySearch.funding_verdict(self._metrics(ssim_a, vmin_a), self.TARGETS)
-        stronger = QualitySearch.funding_verdict(self._metrics(ssim_b, vmin_b), self.TARGETS)
-        assert (not weaker) or stronger
+        weaker = QualitySearch.verdict(self._metrics(ssim_a, vmin_a), self.TARGETS)
+        stronger = QualitySearch.verdict(self._metrics(ssim_b, vmin_b), self.TARGETS)
+        assert (weaker is QualityVerdict.MISS) or (stronger is not QualityVerdict.MISS)

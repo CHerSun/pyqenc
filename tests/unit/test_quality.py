@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
 from pyqenc.models import CodecConfig, QualityTarget
-from pyqenc.quality import QualitySearch, _score_attempt, effective_sampling
+from pyqenc.quality import QualitySearch, QualityVerdict, _score_attempt, effective_sampling
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 
@@ -912,3 +912,50 @@ class TestScoreAttemptFunding:
         """Funding does not relax the full-key contract."""
         with pytest.raises(ValueError, match="vmaf_min"):
             _score_attempt(_tm(ssim_median=99.5), self.TARGETS)
+
+
+class TestVerdictTaxonomy:
+    """The public verdict enum: the single source of the pass/fund/miss call.
+
+    Every consumer (attempt lines, the winner scan, merge) switches on this
+    taxonomy; nothing re-derives it from deficits or target flags.
+
+    Validates: spec 2026-12-08 soft-target-funding, Req 3-6.
+    """
+
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+
+    def test_strict_pass_is_pass(self):
+        """Every target met strictly reports PASS — no funded misses."""
+        assert (
+            QualitySearch.verdict(_tm(vmaf_min=95.0, ssim_median=99.5), self.TARGETS)
+            is QualityVerdict.PASS
+        )
+
+    def test_funded_soft_miss_is_funded(self):
+        """An in-allowance soft miss covered by vouchers reports FUNDED."""
+        assert (
+            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS)
+            is QualityVerdict.FUNDED
+        )
+
+    def test_unfunded_soft_miss_is_miss(self):
+        """A miss the voucher budget cannot cover reports MISS."""
+        assert (
+            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS)
+            is QualityVerdict.MISS
+        )
+
+    def test_missing_metric_key_is_miss(self):
+        """The public verdict never raises on absent keys — it fails."""
+        assert (
+            QualitySearch.verdict(_tm(ssim_median=99.5), self.TARGETS)
+            is QualityVerdict.MISS
+        )
+
+    def test_no_targets_vacuously_pass(self):
+        """The unmeasured/no-bar domain carries the vacuous PASS."""
+        assert QualitySearch.verdict(_tm(), []) is QualityVerdict.PASS
