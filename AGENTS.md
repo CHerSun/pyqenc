@@ -3,6 +3,11 @@
 Where to look. Rules first; when anything conflicts, steering docs win.
 Read related docs if needed for the task.
 
+## Agents and subagents
+
+- For research it is often a good practice to delegate specific hypothesis / research to subagent and challenge it for new ideas a few times, reviewing results
+- For coding tasks it is often a good practice to delegate coding task itself to subagent on lighter model, like `glm-5.3-flash` and review its results
+
 ## Docs writing rules
 
 - Docstrings — concise, what it does, what matters for consumers; no history, no reflection
