@@ -1292,12 +1292,11 @@ class ChunkEncoder:
                 and sidecar.frame_count > 0
                 and sidecar.metrics.covers(t.identity for t in quality_targets)
             ):
-                # Full cache hit — no real work performed.
+                # Full cache hit — no real work performed. The verdict is the
+                # live funding-aware comparator — the same authority as the
+                # measured path, never the recording run's strictness.
                 all_metrics = sidecar.metrics
-                targets_met = all(
-                    all_metrics[t.identity] >= t.value
-                    for t in quality_targets
-                )
+                targets_met = QualitySearch.funding_verdict(all_metrics, quality_targets)
                 next_q = record_attempt(
                     existing, all_metrics, sidecar.frame_count, targets_met,
                     reused=True,

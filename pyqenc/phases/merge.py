@@ -1373,10 +1373,12 @@ class MergePhase(Phase[MergePhaseResult]):
                 # the swallowed-measurement row (§132).
                 verdict: bool | None = None
                 if plan.measure:
-                    verdict = all(
-                        (value := row.metrics.get(target.identity)) is not None and value >= target.value
-                        for target in plan.targets
-                    ) if row.metrics else False
+                    # Funding-aware, matching the live verdict — a merged
+                    # output passing via funded soft misses is a pass here too.
+                    verdict = (
+                        QualitySearch.funding_verdict(row.metrics, plan.targets)
+                        if row.metrics else False
+                    )
                 marks[row.strategy] = Mark(verdict=verdict)
 
         smallest = min(summaries, key=lambda r: (r.size_bytes, r.strategy)).strategy
