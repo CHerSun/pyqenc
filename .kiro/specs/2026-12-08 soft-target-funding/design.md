@@ -1,7 +1,7 @@
 # Design — soft-target funding
 
 - Created: 2026-12-08
-- Completed:
+- Completed: 2026-12-09
 
 ## Decision rule
 
