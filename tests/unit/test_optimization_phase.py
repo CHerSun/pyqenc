@@ -217,7 +217,7 @@ def _seed_winner(
         strategy_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
         WinnerSidecar(
             quality=Decimal(20),
-            frame_count=24, metrics={}, targets_met=True,
+            frame_count=24, metrics={},
         ).model_dump(exclude_none=True),
     )
 
@@ -757,7 +757,7 @@ class TestPairLedger:
             strategy_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
             WinnerSidecar(
                 quality=Decimal(20),
-                frame_count=24, metrics={}, targets_met=True,
+                frame_count=24, metrics={},
             ).model_dump(exclude_none=True),
         )
 
@@ -1367,7 +1367,6 @@ class TestAggregateStrategyMetrics:
                     quality = Decimal(20),
                     frame_count = 24,
                     metrics = _tm(vmaf_median=91.0 + i, vif_median=84.0 - i),
-                    targets_met = True,
                 ),
             )
             encoded_chunks.setdefault(strategy.display_name(), []).append(

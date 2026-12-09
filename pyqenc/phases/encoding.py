@@ -66,7 +66,7 @@ from pyqenc.phases.chunking import ChunkingPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.optimization import OptimizationPhase, OptimizationPhaseResult
 from pyqenc.phases.probe import ProbePhase
-from pyqenc.quality import QualitySearch, effective_sampling
+from pyqenc.quality import QualitySearch, QualityVerdict, effective_sampling
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
@@ -216,7 +216,6 @@ class WinnerSidecar(BaseModel):
 
     quality:         DecimalYaml   # exact string round-trip (no float drift)
     frame_count:     int           # frames of the winning attempt (0 = unknown)
-    targets_met:     bool          # False when search exhausted without a passing attempt
     metrics:         TargetedMetricsYaml = Field(default_factory=TargetedMetrics)
 
 
@@ -299,8 +298,8 @@ def read_winner_sidecar(work_dir: Path, winner: EncodedChunk) -> WinnerSidecar |
     """Read a winner's result sidecar by its static name (processing paths).
 
     The single sanctioned composition site for consumers that need a
-    winner's facts (quality, targeted metrics, frame count,
-    ``targets_met``) — recovery never calls this (Req 3); processing paths
+    winner's facts (quality, targeted metrics, frame count) — recovery
+    never calls this (Req 3); processing paths
     (the winner scan, the merge quality graph, the fixed anchor targets) do.
     Typed like every sidecar: an unparseable/invalid file loads as ``None``.
 
@@ -378,7 +377,6 @@ def _write_winner_sidecar(
     quality:         Decimal,
     metrics:         TargetedMetrics,
     frame_count:     int,
-    targets_met:     bool,
 ) -> None:
     """Atomically write the winner result sidecar when the search converges.
 
@@ -387,7 +385,9 @@ def _write_winner_sidecar(
     as ``COMPLETE``.  ``metrics`` must be the TARGETED subset (the caller
     narrows through the plan's mode-aware front; full sets live on attempt
     sidecars); no ``sampling`` fact — the optimization band key guarantees
-    winner/sampling consistency run-level (see the model docstring).
+    winner/sampling consistency run-level (see the model docstring). Facts
+    only: the verdict is re-derived live from ``metrics`` by whoever needs
+    it — never stored here.
 
     Args:
         output_dir:      Strategy output directory.
@@ -396,19 +396,16 @@ def _write_winner_sidecar(
         metrics:         The targeted metric subset for the winning attempt.
         frame_count:     Frames of the winning attempt (``0`` = could not be
                          determined).
-        targets_met:     Whether quality targets were met; ``False`` when the
-                         search was exhausted without a passing attempt.
     """
     sidecar_path = output_dir / EncodedChunk.format_winner_sidecar_name(chunk_id)
     save_model(sidecar_path, WinnerSidecar(
         quality         = quality,
         metrics     = metrics,
         frame_count = frame_count,
-        targets_met = targets_met,
     ))
     logger.debug(
-        "Wrote winner result sidecar: %s (quality=%s, targets_met=%s)",
-        sidecar_path.name, quality, targets_met,
+        "Wrote winner result sidecar: %s (quality=%s)",
+        sidecar_path.name, quality,
     )
 
 
@@ -717,8 +714,6 @@ class _ChunkEncodingResult:
         chunk_id:     Chunk identifier.
         strategy:     Strategy used.
         success:      Whether encoding succeeded.
-        targets_met:  Whether quality targets were met; ``False`` when the search
-                      was exhausted and the best non-passing attempt was accepted.
         final_quality:    Final quality value used.
         attempts:     Number of encoding attempts.
         encoded_file: Metadata for the final encoded attempt artifact.
@@ -734,7 +729,6 @@ class _ChunkEncodingResult:
     chunk_id:     str
     strategy:     str
     success:      bool
-    targets_met:  bool                  = True
     final_quality:    Decimal        | None = None
     attempts:     int                   = 0
     encoded_file: AttemptMetadata | None = None
@@ -958,7 +952,6 @@ class ChunkEncoder:
         quality:         Decimal,
         metrics:         MeasuredMetrics,
         frame_count:     int,
-        targets_met:     bool,
     ) -> None:
         """Promote the winning attempt to the static winner name and write the sidecar.
 
@@ -984,8 +977,6 @@ class ChunkEncoder:
             frame_count:     Frames of the winning attempt — the winning encode
                              run's count, or the attempt sidecar's count for a
                              cache-hit winner; ``0`` = could not be determined.
-            targets_met:     Whether quality targets were met; ``False`` when the
-                             search was exhausted without a passing attempt.
         """
         encoded_dir = _encoded_dir(self.work_dir, strategy)
         encoded_dir.mkdir(parents=True, exist_ok=True)
@@ -1010,7 +1001,6 @@ class ChunkEncoder:
                 quality     = quality,
                 metrics     = self._plan.targeted(metrics),
                 frame_count = frame_count,
-                targets_met = targets_met,
             )
 
         # Intermediate cleanup: delete all attempt files for this pair from
@@ -1181,7 +1171,6 @@ class ChunkEncoder:
             attempt:     AttemptMetadata,
             all_metrics: MeasuredMetrics,
             frame_count: int,
-            targets_met: bool,
             *,
             reused:      bool,
             remeasured:  bool = False,
@@ -1192,13 +1181,14 @@ class ChunkEncoder:
             Shared by the cache-hit, re-measured, unmeasured pick-up, and
             fresh-encode paths — the judging and presentation are identical,
             only provenance differs (the ``[reused]`` / ``[re-measured]``
-            tags).
+            tags). The verdict is a live decision over the measured facts
+            (Req 53) — one :meth:`QualitySearch.verdict` call, consumed here
+            and never persisted.
 
             Args:
                 attempt:     The concluded attempt (its quality is the address).
                 all_metrics: Every measured metric of the attempt.
                 frame_count: Frames of the attempt file (0 = unknown).
-                targets_met: The live comparator verdict.
                 reused:      Whether the attempt was accepted from disk whole
                              (sidecar cache hit, or a sidecar-less file on an
                              unmeasured run — no work performed either way).
@@ -1230,9 +1220,10 @@ class ChunkEncoder:
                 worst_key    = worst[0].identity if worst else None,
                 worst_passed = (worst[1] >= 0) if worst else True,
             )
-            if targets_met and QualitySearch.funded_soft_misses(all_metrics, quality_targets):
+            verdict = QualitySearch.verdict(all_metrics, quality_targets)
+            if verdict is QualityVerdict.FUNDED:
                 pass_fail = f"{APPROXIMATE_INDICATOR_SYMBOL} funded"
-            elif targets_met:
+            elif verdict is QualityVerdict.PASS:
                 pass_fail = f"{SUCCESS_SYMBOL_MINOR} pass"
             else:
                 pass_fail = f"{FAILURE_SYMBOL_MINOR} miss"
@@ -1292,13 +1283,14 @@ class ChunkEncoder:
                 and sidecar.frame_count > 0
                 and sidecar.metrics.covers(t.identity for t in quality_targets)
             ):
-                # Full cache hit — no real work performed. The verdict is the
-                # live funding-aware comparator — the same authority as the
-                # measured path, never the recording run's strictness.
+                # Full cache hit — no real work performed. The verdict is
+                # re-derived live from the sidecar's facts (the re-judging
+                # substrate) by record_attempt — the same authority and
+                # funding rules as a fresh attempt, never the recording
+                # run's strictness.
                 all_metrics = sidecar.metrics
-                targets_met = QualitySearch.funding_verdict(all_metrics, quality_targets)
                 next_q = record_attempt(
-                    existing, all_metrics, sidecar.frame_count, targets_met,
+                    existing, all_metrics, sidecar.frame_count,
                     reused=True,
                 )
                 if next_q is None:
@@ -1361,7 +1353,6 @@ class ChunkEncoder:
                         chunk_id    = chunk.safe_name(),
                         strategy    = strategy.display_name(),
                         success     = False,
-                        targets_met = False,
                         attempts    = attempt_number,
                         error       = error_msg,
                     )
@@ -1380,7 +1371,6 @@ class ChunkEncoder:
                             chunk_id    = chunk.safe_name(),
                             strategy    = strategy.display_name(),
                             success     = False,
-                            targets_met = False,
                             attempts    = attempt_number,
                             error       = f"Attempt frame count mismatch for {chunk.safe_name()}",
                         )
@@ -1424,15 +1414,11 @@ class ChunkEncoder:
                 # attempt; 0 = the run did not determine it.
                 if measurement.frame_count > 0:
                     attempt_frames = measurement.frame_count
-                # Live comparator verdict — a DECISION after measurement
-                # (Req 53), never persisted (the attempt sidecar stores
-                # facts only). Funding-aware: funded soft misses pass.
-                attempt_targets_met = QualitySearch.funding_verdict(
-                    all_metrics, quality_targets,
-                )
+                # The verdict is a DECISION after measurement (Req 53),
+                # computed inside record_attempt and never persisted (the
+                # attempt sidecar stores facts only).
             else:
-                all_metrics         = MeasuredMetrics()
-                attempt_targets_met = True
+                all_metrics = MeasuredMetrics()
 
             # The per-attempt sidecar persists the facts atomically —
             # attempts without measurement have no facts to record
@@ -1452,7 +1438,7 @@ class ChunkEncoder:
                     quality         = current_q,
                     file_size_bytes = output_file.stat().st_size,
                 ),
-                all_metrics, attempt_frames, attempt_targets_met,
+                all_metrics, attempt_frames,
                 reused      = existing is not None and not self._measure_attempts,
                 remeasured  = existing is not None and self._measure_attempts,
             )
@@ -1472,11 +1458,11 @@ class ChunkEncoder:
                 if search.best_metrics else None
             )
             limited_by = worst[0].identity.sidecar_key() if worst is not None else None
-            funded_misses = (
-                QualitySearch.funded_soft_misses(search.best_metrics, quality_targets)
-                if search.best_metrics is not None else []
+            winner_verdict = (
+                QualitySearch.verdict(search.best_metrics, quality_targets)
+                if search.best_metrics is not None else QualityVerdict.MISS
             )
-            if search.best_targets_met and funded_misses:
+            if winner_verdict is QualityVerdict.FUNDED:
                 # A funded winner passes through sponsorship, not strictly —
                 # the approximate glyph marks it apart from a clean pass.
                 logger.info(fmt_chunk_final(
@@ -1487,7 +1473,7 @@ class ChunkEncoder:
                     limited_by       = limited_by,
                     status           = f"funded {APPROXIMATE_INDICATOR_SYMBOL}",
                 ))
-            elif search.best_targets_met:
+            elif winner_verdict is QualityVerdict.PASS:
                 logger.info(fmt_chunk_final(
                     strategy.display_name(), chunk.safe_name(), search.best_quality, attempt_number,
                     strategy.codec.quality_label, self._visual_hash, strategy.codec.quality_log_padding,
@@ -1526,13 +1512,11 @@ class ChunkEncoder:
                 quality         = search.best_quality,
                 metrics         = best_metrics,
                 frame_count     = best_frame_count,
-                targets_met     = search.best_targets_met,
             )
             return _ChunkEncodingResult(
                 chunk_id      = chunk.safe_name(),
                 strategy      = strategy.display_name(),
                 success       = True,
-                targets_met   = search.best_targets_met,
                 final_quality = search.best_quality,
                 attempts      = attempt_number,
                 encoded_file  = winner,
@@ -1552,7 +1536,6 @@ class ChunkEncoder:
             chunk_id    = chunk.safe_name(),
             strategy    = strategy.display_name(),
             success     = False,
-            targets_met = False,
             attempts    = attempt_number,
             error       = error_msg,
         )
@@ -1831,7 +1814,9 @@ def _scan_winner_sidecars(
     (``encoded/<strategy>/<chunk_id>.yaml`` — the winner stem swap), written
     for every concluded pair — so the scan is identical on fresh, resumed,
     and recovered runs, and survives intermediate cleanup of the attempt
-    workspace.  Winners with a missing
+    workspace.  The pass/fund/miss buckets are re-derived live from each
+    sidecar's metrics against *quality_targets* — sidecars carry facts,
+    never verdicts.  Winners with a missing
     sidecar, or no persisted frame count are excluded from the affected
     output and mark ``frames_known=False`` (skip semantics).
 
@@ -1876,21 +1861,19 @@ def _scan_winner_sidecars(
 
             if not quality_targets:
                 continue
-            metrics     = sidecar.metrics
-            targets_met = sidecar.targets_met
-            worst       = QualitySearch.find_worst_target(metrics, quality_targets)
+            metrics = sidecar.metrics
+            verdict = QualitySearch.verdict(metrics, quality_targets)
+            worst   = QualitySearch.find_worst_target(metrics, quality_targets)
             if worst is None:
                 continue
             tally = tallies.setdefault(strategy_name, {}).setdefault(
                 worst[0].identity.sidecar_key(), _LimiterTally(),
             )
             tally.qualities.append(sidecar.quality)
-            if targets_met and worst[1] < 0.0:
-                # Funded winner: the worst target misses its bar and the pass
-                # came through soft-target funding — its own bucket.
+            if verdict is QualityVerdict.FUNDED:
                 tally.funded += 1
                 tally.fund_deficits.append(worst[1])
-            elif targets_met:
+            elif verdict is QualityVerdict.PASS:
                 tally.passed += 1
                 tally.surpluses.append(worst[1])
             else:

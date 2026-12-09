@@ -701,7 +701,7 @@ class TestAudioOutputPayload:
 class TestMergedVideoPayload:
     def test_composition_round_trip_with_measured_facts(self) -> None:
         """Bug guarded: the merged output carries its measured facts (frame
-        count, metrics, targets-met, plot) — a dump must not lose them."""
+        count, metrics, plot) — a dump must not lose them."""
         from pyqenc.stream_model import MergedVideo
 
         mv = MergedVideo(
@@ -709,7 +709,6 @@ class TestMergedVideoPayload:
             output_path=LongPath("D:/w/merged/source h265-aq+slow.mkv"),
             frame_count=142_932,
             metrics={"vmaf_min": 95.9},
-            targets_met=True,
             plot_path=LongPath("D:/w/merged/source h265-aq+slow.png"),
         )
         assert MergedVideo.model_validate(mv.model_dump(exclude_none=True)) == mv

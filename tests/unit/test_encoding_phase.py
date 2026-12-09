@@ -310,7 +310,6 @@ class TestMeasureAttemptsSeam:
         result, evaluator = _run_encode(tmp_path, measure_attempts=False)
         evaluator.measure_chunk.assert_not_called()
         assert result.success is True
-        assert result.targets_met is True
         assert result.final_quality == _D("18.0")
         assert result.attempts == 1
 
@@ -506,14 +505,13 @@ class TestFixedDegenerateSinglePoint:
         )
         evaluator.measure_chunk.assert_called_once()
         assert result.success is True
-        assert result.targets_met is True
         assert result.attempts == 1
         assert result.final_quality == _D("18.0")
 
     def test_single_attempt_accepted_when_anchor_targets_miss(self, tmp_path: Path) -> None:
         """Compared-run anchor-targets miss: the single-point domain cannot produce a
-        second candidate — the attempt is accepted unconditionally with a
-        presentation-only targets_met=False verdict (Req 9.7), and the
+        second candidate — the attempt is accepted unconditionally, the miss
+        carried only by the presentation (Req 9.7), and the
         acceptance line still logs in the uniform success shape (INFO for a
         fixed-mode miss — expected behavior, not a search failure)."""
         unreachable = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=99.0)]
@@ -522,7 +520,6 @@ class TestFixedDegenerateSinglePoint:
                 tmp_path, targets=unreachable, measure_attempts=True,
             )
         assert result.success is True
-        assert result.targets_met is False
         assert result.attempts == 1
         assert result.final_quality == _D("18.0")
         # The winner is still promoted.
@@ -562,7 +559,6 @@ class TestFixedDegenerateSinglePoint:
                 strategy=_cast(_Strategy, strategy),
             )
         assert result.success is True
-        assert result.targets_met is False
         assert any(
             "exhausted ❌ with best CRF" in str(call) and "limited by" in str(call)
             for call in captured.warning.call_args_list
@@ -732,6 +728,72 @@ class TestAttemptFrameCountSourcing:
         evaluator.measure_chunk.assert_not_called()
         data = _yaml.safe_load(attempt.with_suffix(".yaml").read_text(encoding="utf-8"))
         assert data["frame_count"] == 120
+
+
+class TestCacheHitFundedVerdict:
+    """The cache-hit path judges through the same verdict as a fresh attempt.
+
+    Bug prevented (live finding 2026-12-09, soft-target runs over a reused
+    attempt store): the cache-hit path carried its own strict pass/fail —
+    every funded cache-hit logged a per-attempt miss while the search
+    accepted it as a funded pass, crowning a winner its own attempt line
+    called a miss.
+    """
+
+    def test_funded_cache_hit_logs_funded_not_miss(self, tmp_path: Path) -> None:
+        """A reused attempt passing via soft-target funding presents the
+        funded glyph, identical to the fresh-encode path."""
+        attempt = tmp_path / "encoding" / "test_strategy" / "chunk_001.q18.0.mkv"
+        attempt.parent.mkdir(parents=True, exist_ok=True)
+        attempt.write_bytes(b"fake mkv")
+        attempt.with_suffix(".yaml").write_text(
+            _yaml.safe_dump({
+                "metrics": {"vmaf_min": 94.5, "vmaf_median": 98.0},
+                "sampling": 5,
+                "frame_count": 120,
+                "probe": str(fingerprinter.of_text("test-probe")),
+            }),
+            encoding="utf-8",
+        )
+        evaluator = _MM(spec=_QMeasurer)
+        evaluator.work_dir = tmp_path
+        encoder = _ChunkEncoder(
+            quality_measurer  = evaluator,
+            work_dir          = tmp_path,
+            plan              = _FIXED_PLAN,
+            collector         = _MM(spec=_AppMetricsCollector),
+            crop_params       = CropParams(),
+            scale             = ResolvedScale(),
+            probe_fingerprint = fingerprinter.of_text("test-probe"),
+            cleanup_level     = CleanupLevel.NONE,
+            visual_hash       = True,
+            sampling           = 10,
+            metric_prefix     = AppMetricKey.ENCODING,
+            measure_attempts  = True,
+            space_guard       = _SpaceGuard(0),
+        )
+        targets = [
+            QualityTarget.parse("vmaf-median:96.0"),
+            QualityTarget.parse("vmaf-min:~95.0"),
+        ]
+
+        with (
+            _patch("pyqenc.phases.encoding.logger") as captured,
+            _patch.object(encoder, "_encode_with_ffmpeg") as mock_encode,
+        ):
+            result = encoder.encode_chunk(
+                chunk           = _chunk_mock(tmp_path),
+                strategy        = _fixed_strategy(),
+                quality_targets = targets,
+            )
+
+        assert result.success is True
+        mock_encode.assert_not_called()
+        evaluator.measure_chunk.assert_not_called()
+        messages = [str(call) for call in captured.info.call_args_list]
+        assert any("≈ funded" in m and "[reused]" in m for m in messages)
+        assert any("funded ≈" in m for m in messages)
+        assert not any("✘ miss" in m for m in messages)
 
 
 class TestEffectiveSamplingThreading:

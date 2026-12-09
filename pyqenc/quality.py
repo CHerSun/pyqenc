@@ -10,8 +10,9 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
+from enum import Enum
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
 from pyqenc.models import CropParams, QualityTarget, join_filter_chain
@@ -259,7 +260,7 @@ class QualityMeasurement:
     """The measured facts of one quality measurement (no verdict — Req 51-53).
 
     Verdicts are decisions computed live from ``metrics`` against whatever
-    reference the caller holds (e.g. :meth:`QualitySearch.failed_targets`);
+    reference the caller holds (e.g. :meth:`QualitySearch.verdict`);
     nothing here compares against foreign state.
 
     Attributes:
@@ -337,6 +338,98 @@ def _funding_cost(costs: list[float]) -> float:
     return max(costs) if _FUNDING_COST == "max" else sum(costs)
 
 
+class _Judgement(NamedTuple):
+    """One attempt's complete judging, computed in a single pass.
+
+    Attributes:
+        score:          The signed composite score (see ``_score_attempt``).
+        funded_misses:  ``(target, raw shortfall)`` for every soft target
+                        missing within its allowance — the funding candidates
+                        the score then admits or rejects by budget.
+    """
+
+    score:          float
+    funded_misses:  list[tuple[QualityTarget, float]]
+
+
+def _judge_attempt(
+    metrics:         TargetedMetrics,
+    quality_targets: list[QualityTarget],
+) -> _Judgement:
+    """Judge one attempt in a single pass: the score and the funded misses.
+
+    The decision core every verdict readout derives from — the per-target
+    classification (pass / fundable miss / fail) and the funding budget
+    check live here and nowhere else.
+
+    Args:
+        metrics:         The targeted metric subset, already normalized.
+        quality_targets: Quality targets to evaluate against.
+
+    Returns:
+        The judgement.
+
+    Raises:
+        ValueError: If any target identity is absent from *metrics*.
+    """
+    # Validate all keys are present up front.
+    for target in quality_targets:
+        if target.identity not in metrics:
+            raise ValueError(
+                f"Missing metric key '{target.identity.sidecar_key()}' in metrics. "
+                f"Available keys: {[key.sidecar_key() for key in metrics]}"
+            )
+    if not quality_targets:
+        return _Judgement(0.0, [])  # no targets: trivially met (early acceptance)
+
+    fail_score   = 0.0
+    pass_score   = 0.0
+    any_fail     = False
+    vouchers: dict[str, float] = {}   # capped normalized surpluses of passing targets
+    costs:     list[float]     = []   # normalized shortfalls of fundable soft misses
+    margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
+    funded:    list[tuple[QualityTarget, float]] = []  # in-allowance soft misses
+
+    for target in quality_targets:
+        actual = metrics[target.identity]
+        info   = target.identity.metric.info
+
+        deficit    = info.deficit(actual, target.value)
+        normalized = deficit / info.comparison_range
+
+        logger.debug(
+            "_judge_attempt: %s actual=%.4f target=%.4f deficit=%.4f normalized=%.6f",
+            target.identity.sidecar_key(), actual, target.value, deficit, normalized,
+        )
+
+        if deficit >= 0.0:
+            pass_score += normalized
+            vouchers[target.identity.cli_key()] = min(normalized, 1.0)
+            margins.append((deficit, info.acceptance_delta))
+        elif target.soft and -deficit <= _miss_allowance(target):
+            costs.append(-normalized)
+            margins.append((-deficit, info.acceptance_delta))
+            funded.append((target, -deficit))
+        else:
+            fail_score += normalized
+            any_fail    = True
+
+    if any_fail:
+        return _Judgement(fail_score, funded)
+
+    if _funding_cost(costs) > _funding_budget(vouchers):
+        return _Judgement(-sum(costs), funded)
+
+    # Early acceptance: the tightest target is within its acceptance_delta of
+    # its bar on its allowed side — no further search can meaningfully improve.
+    tightest_margin, tightest_delta = min(margins) if margins else (float("inf"), 0.0)
+    if tightest_margin <= tightest_delta:
+        return _Judgement(0.0, funded)
+
+    net = pass_score - sum(costs)
+    return _Judgement(net if net > 0.0 else _MIN_PASS_SCORE, funded)
+
+
 def _score_attempt(
     metrics:         TargetedMetrics,
     quality_targets: list[QualityTarget],
@@ -375,60 +468,31 @@ def _score_attempt(
     Raises:
         ValueError: If any target identity is absent from *metrics*.
     """
-    # Validate all keys are present up front.
-    for target in quality_targets:
-        if target.identity not in metrics:
-            raise ValueError(
-                f"Missing metric key '{target.identity.sidecar_key()}' in metrics. "
-                f"Available keys: {[key.sidecar_key() for key in metrics]}"
-            )
-    if not quality_targets:
-        return 0.0  # no targets: trivially met (early acceptance)
+    return _judge_attempt(metrics, quality_targets).score
 
-    fail_score   = 0.0
-    pass_score   = 0.0
-    any_fail     = False
-    vouchers: dict[str, float] = {}   # capped normalized surpluses of passing targets
-    costs:     list[float]     = []   # normalized shortfalls of fundable soft misses
-    margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
 
-    for target in quality_targets:
-        actual = metrics[target.identity]
-        info   = target.identity.metric.info
+# ---------------------------------------------------------------------------
+# Verdict taxonomy
+# ---------------------------------------------------------------------------
 
-        deficit    = info.deficit(actual, target.value)
-        normalized = deficit / info.comparison_range
+class QualityVerdict(Enum):
+    """The actionable outcome of judging a measured set against targets.
 
-        logger.debug(
-            "_score_attempt: %s actual=%.4f target=%.4f deficit=%.4f normalized=%.6f",
-            target.identity.sidecar_key(), actual, target.value, deficit, normalized,
-        )
+    The full subset of results a consumer may act on — every pass/fund/miss
+    decision anywhere in the pipeline is a :meth:`QualitySearch.verdict`
+    readout, never a re-derivation.
 
-        if deficit >= 0.0:
-            pass_score += normalized
-            vouchers[target.identity.cli_key()] = min(normalized, 1.0)
-            margins.append((deficit, info.acceptance_delta))
-        elif target.soft and -deficit <= _miss_allowance(target):
-            costs.append(-normalized)
-            margins.append((-deficit, info.acceptance_delta))
-        else:
-            fail_score += normalized
-            any_fail    = True
+    Attributes:
+        PASS:   Every target met strictly.
+        FUNDED: Hard targets met and every soft miss funded by the passing
+                surpluses (spec 2026-12-08 soft-target-funding).
+        MISS:   A hard miss, a soft miss beyond its allowance, an unfunded
+                miss, or a target missing from the measured set.
+    """
 
-    if any_fail:
-        return fail_score
-
-    if _funding_cost(costs) > _funding_budget(vouchers):
-        return -sum(costs)
-
-    # Early acceptance: the tightest target is within its acceptance_delta of
-    # its bar on its allowed side — no further search can meaningfully improve.
-    tightest_margin, tightest_delta = min(margins) if margins else (float("inf"), 0.0)
-    if tightest_margin <= tightest_delta:
-        return 0.0
-
-    net = pass_score - sum(costs)
-    return net if net > 0.0 else _MIN_PASS_SCORE
+    PASS   = "pass"
+    FUNDED = "funded"
+    MISS   = "miss"
 
 
 # ---------------------------------------------------------------------------
@@ -649,58 +713,32 @@ class QualitySearch:
         return worst_target, worst_deficit, worst_actual
 
     @staticmethod
-    def failed_targets(
-        metrics:         MeasuredMetrics,
-        quality_targets: list[QualityTarget],
-    ) -> list[QualityTarget]:
-        """The pure verdict function: which targets the measured stats fail.
-
-        Measurement and verdict are separate steps (spec 2026-10-07,
-        Req 52-53): the measurer measures; callers apply this function (or
-        their own reference) to the measured facts. A target whose identity
-        is missing from *metrics* counts as failed (never silently
-        passed).
-
-        Args:
-            metrics:         The full measured set.
-            quality_targets: The targets to judge against.
-
-        Returns:
-            The failing targets (empty = all met).
-        """
-        failed: list[QualityTarget] = []
-        for target in quality_targets:
-            actual = metrics.get(target.identity)
-            if actual is None:
-                failed.append(target)
-                continue
-            if not target.identity.metric.info.passes(actual, target.value):
-                failed.append(target)
-        return failed
-
-    @staticmethod
-    def funding_verdict(
+    def verdict(
         metrics:         MetricMap,
         quality_targets: list[QualityTarget],
-    ) -> bool:
-        """The funding-aware verdict: does this measured set pass the targets?
+    ) -> QualityVerdict:
+        """The verdict taxonomy's single point of truth.
 
         Hard targets must pass and every soft miss must be fundable (spec
         2026-12-08 soft-target-funding) — the same rule the search scorer
-        applies, exposed for the live verdicts (encoding attempt lines, merge).
-        A target whose identity is missing from *metrics* counts as failed.
+        applies, exposed for every live verdict (encoding attempt lines,
+        the winner scan, merge). A target whose identity is missing from
+        *metrics* counts as failed.
 
         Args:
             metrics:         The full measured set.
             quality_targets: The targets to judge against.
 
         Returns:
-            ``True`` when the attempt passes, funded misses included.
+            The verdict — ``PASS``, ``FUNDED``, or ``MISS``.
         """
         if any(metrics.get(target.identity) is None for target in quality_targets):
-            return False
+            return QualityVerdict.MISS
         narrowed = metrics.narrowed_to(t.identity for t in quality_targets)
-        return _score_attempt(narrowed, quality_targets) >= 0.0
+        judgement = _judge_attempt(narrowed, quality_targets)
+        if judgement.score < 0.0:
+            return QualityVerdict.MISS
+        return QualityVerdict.FUNDED if judgement.funded_misses else QualityVerdict.PASS
 
     @staticmethod
     def funded_soft_misses(
@@ -709,7 +747,7 @@ class QualitySearch:
     ) -> list[tuple[QualityTarget, float]]:
         """Soft targets whose measured value misses the bar within the allowance.
 
-        Presentation input: on a passing attempt these are the funded misses
+        Presentation input: on a passing verdict these are the funded misses
         (the deficit numbers shown beside the funding glyph). Targets missing
         beyond the allowance are absent — those are failures, not funding.
 
@@ -720,17 +758,11 @@ class QualitySearch:
         Returns:
             ``(target, raw shortfall)`` pairs, soft in-allowance misses only.
         """
-        funded: list[tuple[QualityTarget, float]] = []
-        for target in quality_targets:
-            if not target.soft:
-                continue
-            actual = metrics.get(target.identity)
-            if actual is None:
-                continue
-            deficit = target.identity.metric.info.deficit(actual, target.value)
-            if deficit < 0.0 and -deficit <= _miss_allowance(target):
-                funded.append((target, -deficit))
-        return funded
+        present = [t for t in quality_targets if metrics.get(t.identity) is not None]
+        if not present:
+            return []
+        narrowed = metrics.narrowed_to(t.identity for t in present)
+        return _judge_attempt(narrowed, present).funded_misses
 
     # ------------------------------------------------------------------
     # Point selection

@@ -67,7 +67,7 @@ from pyqenc.phases.extraction import ExtractionPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.optimization import OptimizationPhase
 from pyqenc.phases.probe import ProbePhase
-from pyqenc.quality import QualitySearch
+from pyqenc.quality import QualitySearch, QualityVerdict
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
@@ -570,7 +570,6 @@ class MergePhase(Phase[MergePhaseResult]):
                             output_path = output_file,
                             frame_count = record.frame_count,
                             metrics     = metrics,
-                            targets_met = self._live_verdict(metrics),
                             plot_path   = output_file.with_suffix(".png")
                             if output_file.with_suffix(".png").exists() else None,
                         ),
@@ -638,14 +637,14 @@ class MergePhase(Phase[MergePhaseResult]):
             return []
         return list(plan.targets)
 
-    def _live_verdict(self, metrics: MeasuredMetrics) -> bool:
-        """The live pass/fail against the verdict targets (Req 51).
+    def _live_verdict(self, metrics: MeasuredMetrics) -> QualityVerdict:
+        """The live verdict against the verdict targets (Req 51).
 
         Funding-aware: hard targets gate, funded soft misses pass (spec
         2026-12-08 soft-target-funding). Fixed runs carry no verdict
-        reference — ``True`` with empty targets is the vacuous truth.
+        reference — ``PASS`` with empty targets is the vacuous truth.
         """
-        return QualitySearch.funding_verdict(metrics, self._verdict_targets())
+        return QualitySearch.verdict(metrics, self._verdict_targets())
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
@@ -929,7 +928,7 @@ class MergePhase(Phase[MergePhaseResult]):
                         ),
                     )
 
-                    targets_met = self._live_verdict(metrics_dict)
+                    verdict     = self._live_verdict(metrics_dict)
                     frames_sym  = SUCCESS_SYMBOL_MINOR if frame_count_ok else FAILURE_SYMBOL_MINOR
                     frames_str  = str(frame_count) if frame_count is not None else "unknown"
                     metrics_str = self._fmt_inline_metrics(metrics_dict)
@@ -938,7 +937,7 @@ class MergePhase(Phase[MergePhaseResult]):
                         SUCCESS_SYMBOL_MAJOR, strategy_name, frames_str, frames_sym,
                         f"  {metrics_str}" if metrics_str else "",
                     )
-                    if metrics_dict and not targets_met:
+                    if metrics_dict and verdict is QualityVerdict.MISS:
                         self._log_missed_targets_warning(
                             plan.targets,
                             fixed_quality = plan.fixed_quality,
@@ -953,7 +952,6 @@ class MergePhase(Phase[MergePhaseResult]):
                             output_path = output_file,
                             frame_count = frame_count,
                             metrics     = metrics_dict,
-                            targets_met = targets_met,
                             plot_path   = plot_path,
                         ),
                         state   = ArtifactState.COMPLETE,
@@ -1311,15 +1309,12 @@ class MergePhase(Phase[MergePhaseResult]):
         """
         if fixed_quality:
             return
-        funded_pass = QualitySearch.funding_verdict(metrics_dict, quality_targets)
+        # Reached only on a MISS verdict (the caller's gate) — every named
+        # miss is a real one; funded passes never get here.
         missed: list[str] = []
         for target in quality_targets:
             value = metrics_dict.get(target.identity)
             if value is not None and value < target.value:
-                # A funded miss on a passing verdict is by design, not a
-                # failure — the deficit stays visible in the summary table.
-                if funded_pass and target.soft:
-                    continue
                 missed.append(
                     f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
                     f"(target ≥ {fmt_metric_value(target.value)})"
@@ -1370,14 +1365,14 @@ class MergePhase(Phase[MergePhaseResult]):
             for row in summaries:
                 # The measurement opt-out renders no verdict (nothing was
                 # measured); empty metrics under measurement ON stay a miss —
-                # the swallowed-measurement row (§132).
+                # the swallowed-measurement row (§132). The verdict is the
+                # funding-aware QualitySearch.verdict — the same single point
+                # of truth as every other consumer.
                 verdict: bool | None = None
                 if plan.measure:
-                    # Funding-aware, matching the live verdict — a merged
-                    # output passing via funded soft misses is a pass here too.
                     verdict = (
-                        QualitySearch.funding_verdict(row.metrics, plan.targets)
-                        if row.metrics else False
+                        QualitySearch.verdict(row.metrics, plan.targets)
+                        is not QualityVerdict.MISS
                     )
                 marks[row.strategy] = Mark(verdict=verdict)
 
