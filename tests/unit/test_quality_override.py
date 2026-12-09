@@ -278,7 +278,7 @@ class TestOverrideValidation:
 
     def test_subset_below_rejected(self) -> None:
         with pytest.raises(ValueError, match="subset"):
-            _resolve_with_override(["h265-aq"], (Decimal("4"), Decimal("24")))
+            _resolve_with_override(["h265-aq"], (Decimal("1"), Decimal("24")))
 
     def test_subset_above_rejected(self) -> None:
         with pytest.raises(ValueError, match="subset"):

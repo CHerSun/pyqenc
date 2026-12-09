@@ -28,53 +28,55 @@ encoding:
     # Ladder per metric: median (average level) > p10 (stable guard) > min
     # (worst-frame floor); vmaf carries min + p10 only (a derived vmaf-median
     # always sits below its p10 bar and could never bind).
+    # DEFAULT setup includes both med, p10 and min. med is the main target, p10 is a stable floor, while min is a potentially unstable floor.
+    # DEFAULT setup marks vmaf as soft target (fundable if other metrics surplus allows) - to avoid significant skew, like on dark or blurry scenes, where vmaf deeps too low.
     ultra:               # ≈ CRF 13-14
-      - "vmaf-p10:96.5"
+      - "vmaf-p10:~96.5"
+      - "vmaf-min:~94.9"
       - "psnr-med:48.6"
-      - "ssim-med:99.0"
-      - "vif-med:95.7"
-      - "psnr-p10:47.6"  # --- p10 guards (stable) ---
-      - "ssim-p10:98.8"
-      - "vif-p10:94.5"
-      - "vmaf-min:94.9"  # --- min floors (unstable, but enforcement needed) ---
+      - "psnr-p10:47.6"
       - "psnr-min:45.1"
+      - "ssim-med:99.0"
+      - "ssim-p10:98.8"
       - "ssim-min:98.4"
+      - "vif-med:95.7"
+      - "vif-p10:94.5"
       - "vif-min:92.4"
     high:                # ≈ CRF 17-18
-      - "vmaf-p10:95.3"
+      - "vmaf-p10:~95.3"
+      - "vmaf-min:~92.7"
       - "psnr-med:46.4"
-      - "ssim-med:98.5"
-      - "vif-med:93.5"
-      - "psnr-p10:45.2"  # --- p10 guards (stable) ---
-      - "ssim-p10:98.1"
-      - "vif-p10:91.6"
-      - "vmaf-min:92.7"  # --- min floors (unstable, but enforcement needed) ---
+      - "psnr-p10:45.2"
       - "psnr-min:42.8"
+      - "ssim-med:98.5"
+      - "ssim-p10:98.1"
       - "ssim-min:97.4"
+      - "vif-med:93.5"
+      - "vif-p10:91.6"
       - "vif-min:88.5"
     medium:              # ≈ CRF 21-22
-      - "vmaf-p10:93.8"
+      - "vmaf-p10:~93.8"
+      - "vmaf-min:~90.2"
       - "psnr-med:44.4"
-      - "ssim-med:97.8"
-      - "vif-med:90.9"
-      - "psnr-p10:43.0"  # --- p10 guards (stable) ---
-      - "ssim-p10:97.3"
-      - "vif-p10:88.6"
-      - "vmaf-min:90.2"  # --- min floors (unstable, but enforcement needed) ---
+      - "psnr-p10:43.0"
       - "psnr-min:41.4"
+      - "ssim-med:97.8"
+      - "ssim-p10:97.3"
       - "ssim-min:96.4"
+      - "vif-med:90.9"
+      - "vif-p10:88.6"
       - "vif-min:84.5"
     low:                 # ≈ CRF 25-26
-      - "vmaf-p10:91.6"
+      - "vmaf-p10:~91.6"
+      - "vmaf-min:~87.6"
       - "psnr-med:42.2"
-      - "ssim-med:97.1"
-      - "vif-med:88.4"
-      - "psnr-p10:41.2"  # --- p10 guards (stable) ---
-      - "ssim-p10:96.7"
-      - "vif-p10:85.9"
-      - "vmaf-min:87.6"  # --- min floors (unstable, but enforcement needed) ---
+      - "psnr-p10:41.2"
       - "psnr-min:39.6"
+      - "ssim-med:97.1"
+      - "ssim-p10:96.7"
       - "ssim-min:95.1"
+      - "vif-med:88.4"
+      - "vif-p10:85.9"
       - "vif-min:81.8"
   strategies:
     # Format: "profile[+preset]" — profile is required, preset is optional (omit = codec default).
@@ -220,7 +222,7 @@ codecs:
   h264-8bit:
     quality_label: CRF
     quality_granularity: 0.5     # Codec min granularity: 0.1. Balanced: 0.5. Below balanced often bit-identical and convergence takes more steps.
-    quality_range: [6.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0
+    quality_range: [2.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     default_quality: 18.0
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
     default_preset: veryslow     # affordable on modern CPUs, boosts quality
@@ -253,7 +255,7 @@ codecs:
   h265-10bit:
     quality_label: CRF
     quality_granularity: 0.5     # Codec min granularity: 0.25. Balanced: 0.5. Below balanced often bit-identical and convergence takes more steps.
-    quality_range: [6.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0
+    quality_range: [2.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     default_quality: 18.0
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
     default_preset: slow         # measured optimum: the quality knee AND the rate-efficiency winner; slower buys
@@ -285,7 +287,7 @@ codecs:
   nvenc-h265-10bit-cq:           # HEVC NVENC — CQ (Constant Quality) mode; perceptual quality control, analogous to CRF
     quality_label: CQ
     quality_granularity: 0.5     # NVidia Video Codec SDK 8.0+ (2017+) supports granularity of 1/256 (~0.004) under the hood. 0.5 is a balanced granularity.
-    quality_range: [6.0, 34.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-34.0
+    quality_range: [2.0, 34.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-34.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     default_quality: 18.0
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
     default_preset: p7           # p7 = highest quality; speed difference between presets is negligible on modern GPUs
@@ -313,7 +315,7 @@ codecs:
 
   nvenc-h265-10bit-qp:           # NOT RECOMMENDED — use CQ instead. QP directly controls bits without perceptual model.
     quality_label: QP
-    quality_range: [6, 34]       # Codec full range: 0-51. Balanced: 6-34
+    quality_range: [2, 34]       # Codec full range: 0-51. Balanced: 6-34. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     quality_granularity: 1       # int
     default_quality: 18
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
@@ -362,7 +364,7 @@ codecs:
 
   vulkan-h265-10bit-qp:          # STRONGLY NOT RECOMMENDED — Vulkan encoding is immature; results are often subpar
     quality_label: QP
-    quality_range: [6, 40]       # Codec full range: -1-255. -1 is auto, must be excluded. Balanced: 6-40
+    quality_range: [2, 40]       # Codec full range: -1-255. -1 is auto, must be excluded. Balanced: 6-40. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     quality_granularity: 1       # int
     default_quality: 20
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
@@ -401,7 +403,7 @@ codecs:
   av1-10bit:
     quality_label: CRF
     quality_granularity: 1.0     # 0.25 is accepted but produces binary-identical steps; integer steps are reliable, until bit-identical sources are properly supported by search
-    quality_range: [4.0, 30.0]   # Codec full range: 0.0-63.0 Balanced: 4.0-30.0. AV1 is tuned for clean content — grain preservation needs lower CRF. Below 4 quality measured behaves non-linearly.
+    quality_range: [2.0, 30.0]   # Codec full range: 0.0-63.0 Balanced: 4.0-30.0. AV1 is tuned for clean content — grain preservation needs lower CRF. Below 4 quality measured behaves non-linearly.
     default_quality: 18.0
     resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
     default_preset: "4"          # measured (§140): 4 matches 3's delivered quality in fixed AND searched runs
