@@ -6,9 +6,10 @@
 import math
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import ClassVar
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from pyqenc.models import QualityTarget
@@ -537,3 +538,53 @@ class TestQualitySearchProperties:
         mirrored = replace(case, better_low=not case.better_low)
 
         assert _run(case)[0] == _run(mirrored)[0]
+
+
+class TestFundingVerdictProperties:
+    """Invariants of the funding verdict (spec 2026-12-08 soft-target-funding).
+
+    Guards the two-sided safety of funded soft misses through the public
+    verdict: no hard failure is ever funded, no beyond-allowance miss is
+    ever funded, and improving any metric can never flip a pass to a fail.
+    """
+
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+
+    @staticmethod
+    def _metrics(ssim_median: float, vmaf_min: float) -> TargetedMetrics:
+        return TargetedMetrics({
+            MetricStatKey.parse("ssim-median"): ssim_median,
+            MetricStatKey.parse("vmaf-min"):    vmaf_min,
+        })
+
+    @given(
+        ssim=st.floats(min_value=90.0, max_value=98.4),
+        vmin=st.floats(min_value=70.0, max_value=100.0),
+    )
+    def test_hard_miss_is_never_funded(self, ssim, vmin):
+        """While the hard target is below its bar, no voucher amount passes."""
+        assert QualitySearch.funding_verdict(self._metrics(ssim, vmin), self.TARGETS) is False
+
+    @given(
+        ssim=st.floats(min_value=98.5, max_value=100.0),
+        vmin=st.floats(min_value=70.0, max_value=85.3),
+    )
+    def test_beyond_allowance_miss_is_never_funded(self, ssim, vmin):
+        """A soft miss deeper than the allowance (7.3 points here) stays a failure."""
+        assert QualitySearch.funding_verdict(self._metrics(ssim, vmin), self.TARGETS) is False
+
+    @given(
+        ssim_a=st.floats(min_value=90.0, max_value=100.0),
+        vmin_a=st.floats(min_value=70.0, max_value=100.0),
+        ssim_b=st.floats(min_value=90.0, max_value=100.0),
+        vmin_b=st.floats(min_value=70.0, max_value=100.0),
+    )
+    def test_verdict_is_monotone_in_every_metric(self, ssim_a, vmin_a, ssim_b, vmin_b):
+        """Improving any metric never flips a pass to a fail."""
+        assume(ssim_a <= ssim_b and vmin_a <= vmin_b)
+        weaker = QualitySearch.funding_verdict(self._metrics(ssim_a, vmin_a), self.TARGETS)
+        stronger = QualitySearch.funding_verdict(self._metrics(ssim_b, vmin_b), self.TARGETS)
+        assert (not weaker) or stronger

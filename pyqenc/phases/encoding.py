@@ -238,8 +238,10 @@ class LimiterSummaryRow(BaseModel):
     limiter:     str                 # "<metric>_<statistic>" of the worst target
     passed:      int
     missed:      int
-    med_deficit: float | None = None  # median deficit among the misses
-    med_surplus: float | None = None  # median surplus among the passes (worst-target surplus)
+    funded:      int                 = 0    # winners passing via soft-target funding
+    med_deficit: float | None        = None  # median deficit among the misses
+    med_surplus: float | None        = None  # median surplus among the passes (worst-target surplus)
+    med_fund_deficit: float | None   = None  # median shortfall among the funded (worst-target deficit)
     med_quality: DecimalYaml         # median winning quality of the row's chunks
 
 
@@ -1228,11 +1230,12 @@ class ChunkEncoder:
                 worst_key    = worst[0].identity if worst else None,
                 worst_passed = (worst[1] >= 0) if worst else True,
             )
-            pass_fail = (
-                f"{SUCCESS_SYMBOL_MINOR} pass"
-                if targets_met
-                else f"{FAILURE_SYMBOL_MINOR} miss"
-            )
+            if targets_met and QualitySearch.funded_soft_misses(all_metrics, quality_targets):
+                pass_fail = f"{APPROXIMATE_INDICATOR_SYMBOL} funded"
+            elif targets_met:
+                pass_fail = f"{SUCCESS_SYMBOL_MINOR} pass"
+            else:
+                pass_fail = f"{FAILURE_SYMBOL_MINOR} miss"
             summary_suffix = f" ({metric_summary})" if metric_summary else ""
             provenance = (
                 " [reused]" if reused
@@ -1424,8 +1427,8 @@ class ChunkEncoder:
                     attempt_frames = measurement.frame_count
                 # Live comparator verdict — a DECISION after measurement
                 # (Req 53), never persisted (the attempt sidecar stores
-                # facts only).
-                attempt_targets_met = not QualitySearch.failed_targets(
+                # facts only). Funding-aware: funded soft misses pass.
+                attempt_targets_met = QualitySearch.funding_verdict(
                     all_metrics, quality_targets,
                 )
             else:
@@ -1470,7 +1473,22 @@ class ChunkEncoder:
                 if search.best_metrics else None
             )
             limited_by = worst[0].identity.sidecar_key() if worst is not None else None
-            if search.best_targets_met:
+            funded_misses = (
+                QualitySearch.funded_soft_misses(search.best_metrics, quality_targets)
+                if search.best_metrics is not None else []
+            )
+            if search.best_targets_met and funded_misses:
+                # A funded winner passes through sponsorship, not strictly —
+                # the approximate glyph marks it apart from a clean pass.
+                logger.info(fmt_chunk_final(
+                    strategy.display_name(), chunk.safe_name(), search.best_quality, attempt_number,
+                    quality_label    = strategy.codec.quality_label,
+                    use_visual_hash  = self._visual_hash,
+                    quality_padding  = strategy.codec.quality_log_padding,
+                    limited_by       = limited_by,
+                    status           = f"funded {APPROXIMATE_INDICATOR_SYMBOL}",
+                ))
+            elif search.best_targets_met:
                 logger.info(fmt_chunk_final(
                     strategy.display_name(), chunk.safe_name(), search.best_quality, attempt_number,
                     strategy.codec.quality_label, self._visual_hash, strategy.codec.quality_log_padding,
@@ -1788,15 +1806,18 @@ class _LimiterTally:
     Misses collect deficits (how far the unreachable target was); passes
     collect surpluses (how far above the target the worst one sits — the
     fixed-mode anchor targets make this meaningful, search mode gets
-    uniformity); qualities over every winner in the row feed the median
-    quality column.
+    uniformity); funded winners (passing via soft-target funding) collect
+    their worst-target shortfalls; qualities over every winner in the row
+    feed the median quality column.
     """
 
-    passed:    int           = 0
-    missed:    int           = 0
-    deficits:  list[float]   = field(default_factory=list)
-    surpluses: list[float]   = field(default_factory=list)
-    qualities: list[Decimal] = field(default_factory=list)
+    passed:         int           = 0
+    missed:         int           = 0
+    funded:         int           = 0
+    deficits:       list[float]   = field(default_factory=list)
+    surpluses:      list[float]   = field(default_factory=list)
+    fund_deficits:  list[float]   = field(default_factory=list)
+    qualities:      list[Decimal] = field(default_factory=list)
 
 
 def _scan_winner_sidecars(
@@ -1865,7 +1886,12 @@ def _scan_winner_sidecars(
                 worst[0].identity.sidecar_key(), _LimiterTally(),
             )
             tally.qualities.append(sidecar.quality)
-            if targets_met:
+            if targets_met and worst[1] < 0.0:
+                # Funded winner: the worst target misses its bar and the pass
+                # came through soft-target funding — its own bucket.
+                tally.funded += 1
+                tally.fund_deficits.append(worst[1])
+            elif targets_met:
                 tally.passed += 1
                 tally.surpluses.append(worst[1])
             else:
@@ -1880,20 +1906,25 @@ def _scan_winner_sidecars(
             summaries = []
             for strategy_name in ordered:
                 rows_map = tallies[strategy_name]
-                total    = sum(t.passed + t.missed for t in rows_map.values())
+                total    = sum(t.passed + t.missed + t.funded for t in rows_map.values())
                 summaries.append(LimiterSummary(
                     strategy = strategy_name,
                     chunks   = total,
                     rows     = [
                         LimiterSummaryRow(
-                            limiter     = key,
-                            passed      = t.passed,
-                            missed      = t.missed,
-                            med_deficit = statistics.median(t.deficits) if t.deficits else None,
-                            med_surplus = statistics.median(t.surpluses) if t.surpluses else None,
-                            med_quality = statistics.median(t.qualities),
+                            limiter          = key,
+                            passed           = t.passed,
+                            missed           = t.missed,
+                            funded           = t.funded,
+                            med_deficit      = statistics.median(t.deficits) if t.deficits else None,
+                            med_surplus      = statistics.median(t.surpluses) if t.surpluses else None,
+                            med_fund_deficit = statistics.median(t.fund_deficits) if t.fund_deficits else None,
+                            med_quality      = statistics.median(t.qualities),
                         )
-                        for key, t in sorted(rows_map.items(), key=lambda kv: (-kv[1].passed - kv[1].missed, kv[0]))
+                        for key, t in sorted(
+                            rows_map.items(),
+                            key=lambda kv: (-kv[1].passed - kv[1].missed - kv[1].funded, kv[0]),
+                        )
                     ],
                 ))
     return _WinnerScan(summaries=summaries, frames_known=frames_known, frames=frames)
@@ -2050,6 +2081,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         # Column widths
         LIMIT_WIDTH = 14
         PASS_WIDTH  = 13
+        FUND_WIDTH  = 12
         MISS_WIDTH  = 12
         SHARE_WIDTH = 7
         QUALITY_WIDTH = 8
@@ -2061,7 +2093,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             "  %s: %s  %s",
             basis, ANCHOR_GLYPH,
             CONVENTION_SEPARATOR.join(
-                f"{t.identity.sidecar_key()}={t.value:.1f}" for t in targets
+                f"{t.identity.sidecar_key()}{'~' if t.soft else ''}={t.value:.1f}" for t in targets
             ),
         )
         for summary in summaries:
@@ -2070,6 +2102,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             label = self.quality_labels.get(summary.strategy, "quality")
             header = (
                 f"  {'Limiter':<{LIMIT_WIDTH}}   {f'pass {NEUTRAL_INDICATOR_SYMBOL}':>{PASS_WIDTH}}   "
+                f"{f'fund {APPROXIMATE_INDICATOR_SYMBOL}':>{FUND_WIDTH}}   "
                 f"{f'miss {FAILURE_SYMBOL_MINOR}':>{MISS_WIDTH}}   {'share':>{SHARE_WIDTH}}   "
                 f"{f'med {label}':>{QUALITY_WIDTH}}"
             )
@@ -2082,17 +2115,29 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
                     if row.passed and row.med_surplus is not None
                     else f"{row.passed}"
                 )
+                fund_cell = (
+                    f"{row.funded} ({row.med_fund_deficit:.1f})"
+                    if row.funded and row.med_fund_deficit is not None
+                    else f"{row.funded}"
+                )
                 miss_cell = f"{row.missed} ({row.med_deficit:.1f})" if row.missed else "0"
-                share     = 100.0 * (row.passed + row.missed) / summary.chunks if summary.chunks else 0.0
+                share     = (
+                    100.0 * (row.passed + row.missed + row.funded) / summary.chunks
+                    if summary.chunks else 0.0
+                )
                 logger.info(
-                    f"  {row.limiter:<{LIMIT_WIDTH}}   {pass_cell:>{PASS_WIDTH}}   {miss_cell:>{MISS_WIDTH}}   "
+                    f"  {row.limiter:<{LIMIT_WIDTH}}   {pass_cell:>{PASS_WIDTH}}   "
+                    f"{fund_cell:>{FUND_WIDTH}}   {miss_cell:>{MISS_WIDTH}}   "
                     f"{share:>{SHARE_WIDTH - 1}.1f}%   {row.med_quality:{QUALITY_WIDTH}.1f}"
                 )
             passed_total = sum(r.passed for r in summary.rows)
+            funded_total = sum(r.funded for r in summary.rows)
             missed_total = sum(r.missed for r in summary.rows)
             if summary.chunks:
                 logger.info(
-                    f"  Passed {100.0 * passed_total / summary.chunks:.1f}% · missed {100.0 * missed_total / summary.chunks:.1f}%"
+                    f"  Passed {100.0 * passed_total / summary.chunks:.1f}%"
+                    f" · funded {100.0 * funded_total / summary.chunks:.1f}%"
+                    f" · missed {100.0 * missed_total / summary.chunks:.1f}%"
                 )
 
     def finalize(self, ctx: FinalizeContext) -> None:

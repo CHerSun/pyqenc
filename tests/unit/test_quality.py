@@ -3,6 +3,7 @@
 import itertools
 from collections.abc import Callable
 from decimal import Decimal
+from typing import ClassVar
 
 import pytest
 from hypothesis import given
@@ -855,3 +856,59 @@ class TestEffectiveSampling:
         eff = effective_sampling(frames, config)
         if eff < config:
             assert -(-frames // (eff + 1)) <= MIN_READINGS_AFTER_SKIP
+
+
+class TestScoreAttemptFunding:
+    """Funded soft-miss scoring (spec 2026-12-08 soft-target-funding).
+
+    Bug guarded: a chunk whose single metric cannot reach its bar dragged
+    the walk to the quality floor with no pass anywhere. Funding lets an
+    in-allowance soft miss pass on the strength of the other targets'
+    surpluses — while never funding a hard miss, a beyond-allowance miss,
+    or a miss the voucher budget cannot cover.
+
+    Validates: spec 2026-12-08 soft-target-funding, Req 3-6.
+    """
+
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+
+    def test_funded_soft_miss_returns_positive(self):
+        """ssim surplus 1.0 (voucher 0.2) funds a 1.4-point vmaf-min miss (cost 0.0875)."""
+        score = _score_attempt(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS)
+        assert score > 0.0
+
+    def test_soft_miss_within_acceptance_delta_returns_zero(self):
+        """A noise-scale (0.1 <= vmaf delta 0.15) funded miss is early-accepted."""
+        score = _score_attempt(_tm(vmaf_min=92.6, ssim_median=99.5), self.TARGETS)
+        assert score == 0.0
+
+    def test_beyond_allowance_soft_miss_returns_negative(self):
+        """A miss deeper than the allowance (7.3 for vmaf-min at 92.7) is structural."""
+        assert _score_attempt(_tm(vmaf_min=84.7, ssim_median=99.5), self.TARGETS) < 0.0
+
+    def test_hard_miss_returns_negative_despite_rich_vouchers(self):
+        """No budget applies while any hard target misses (Req 5)."""
+        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.0), self.TARGETS) < 0.0
+
+    def test_unfunded_soft_miss_returns_negative(self):
+        """A thin voucher (ssim 98.6 -> 0.02) cannot cover the 0.0875 cost."""
+        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS) < 0.0
+
+    def test_search_elects_funded_attempt_as_met(self):
+        """A funded attempt elects a winner reporting targets met (public walk)."""
+        search = QualitySearch(
+            quality_better=Decimal("6.0"),
+            quality_worse=Decimal("30.0"),
+            quality_targets=self.TARGETS,
+            granularity=Decimal("0.5"),
+        )
+        search.record(Decimal("18.0"), _tm(vmaf_min=91.3, ssim_median=99.5))
+        assert search.best_targets_met is True
+
+    def test_missing_key_raises(self):
+        """Funding does not relax the full-key contract."""
+        with pytest.raises(ValueError, match="vmaf_min"):
+            _score_attempt(_tm(ssim_median=99.5), self.TARGETS)

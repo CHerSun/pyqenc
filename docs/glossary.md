@@ -24,6 +24,17 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   metric-statistic pair + value. `QualityTarget` (field `identity`), config
   entries of `encoding.target_profiles`, `--targets`. Bare "target" in
   encoding context means this.
+- **soft target** — a quality target marked `~` whose bar may be missed by a
+  fundable amount (`QualityTarget.soft`); unmarked targets are hard and gate
+  unconditionally. Spec 2026-12-08 soft-target-funding.
+- **voucher** — one passing target's normalized surplus
+  (`surplus / comparison_range`, capped at 1.0) — the unit of funding.
+- **allowance** — the worst raw miss a soft target may carry and stay
+  fundable: `max(1, min(comparison_range, 100 − bar))`.
+- **funded pass** — an attempt or verdict that passes with soft misses paid
+  from the voucher budget; logged with the `≈` glyph, never a SUBOPTIMAL
+  escalation. **Budget** and **cost** are the two normalized numbers of the
+  funding decision (mean of vouchers vs max of soft shortfalls).
 - **target profile** — a named bundle of quality targets
   (`encoding.target_profiles`; `ultra`/`high`/`medium`/`low` shipped,
   calibrated at h265+slow CRF 14/18/22/26 anchor levels). Selected by name

@@ -624,10 +624,14 @@ class QualityTarget(BaseModel):
     Attributes:
         identity: The targeted metric-statistic pair.
         value:    Target value for the metric.
+        soft:     Marks a soft target — its bar may be missed by a fundable
+                  amount (spec 2026-12-08 soft-target-funding); hard targets
+                  gate unconditionally.
     """
 
     identity: MetricStatKey
     value:    float
+    soft:     bool = False
 
     @classmethod
     def parse(cls, target_str: str) -> Self:
@@ -635,7 +639,8 @@ class QualityTarget(BaseModel):
 
         Args:
             target_str: Target string like ``'vmaf-min:95'``, ``'ssim-med:98'``,
-                        or ``'vmaf-p25:90'``.
+                        or ``'vmaf-p25:90'``; a ``~`` prefix on the value
+                        (``'vmaf-min:~95'``) marks the target soft.
 
         Returns:
             QualityTarget instance.
@@ -646,16 +651,19 @@ class QualityTarget(BaseModel):
         try:
             metric_stat, value_str = target_str.split(":")
             identity = MetricStatKey.parse(metric_stat)
-            value = float(value_str)
-            return cls(identity=identity, value=value)
+            soft   = value_str.startswith("~")
+            value  = float(value_str[1:] if soft else value_str)
+            return cls(identity=identity, value=value, soft=soft)
         except (ValueError, AttributeError) as e:
             raise ValueError(
                 f"Invalid quality target format: '{target_str}'. "
-                f"Expected format: 'metric-stat:value' (e.g., 'vmaf-min:95')"
+                f"Expected format: 'metric-stat:value' or 'metric-stat:~value' "
+                f"(e.g., 'vmaf-min:95')"
             ) from e
 
     def __str__(self) -> str:
-        return f"{self.identity.cli_key()}≥{self.value}"
+        relation = "≈" if self.soft else "≥"
+        return f"{self.identity.cli_key()}{relation}{self.value}"
 
 
 def targets_as_strings(targets: list[QualityTarget]) -> list[str]:
@@ -663,15 +671,18 @@ def targets_as_strings(targets: list[QualityTarget]) -> list[str]:
 
     The canonical persisted form of a target set (``optimization.yaml``,
     ``merge.yaml``): sorted so the list is order-independent — two runs with
-    the same targets in different config order serialise identically.
+    the same targets in different config order serialise identically. A soft
+    target serialises with the ``~`` marker on its value.
 
     Args:
         targets: Quality targets from an :class:`EncodingPlan`.
 
     Returns:
-        Sorted list of strings like ``["vmaf-min:93.0"]``.
+        Sorted list of strings like ``["vmaf-min:~93.0"]``.
     """
-    return sorted(f"{t.identity.cli_key()}:{t.value}" for t in targets)
+    return sorted(
+        f"{t.identity.cli_key()}:{'~' if t.soft else ''}{t.value}" for t in targets
+    )
 
 
 class EncodingPlan(BaseModel):

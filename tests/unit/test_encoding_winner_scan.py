@@ -349,7 +349,7 @@ class TestScanWinnerSidecars:
         text = caplog.text
         assert "97 (+1.4)" in text          # pass count with median surplus
         assert "2 (-0.1)" in text           # miss count with median deficit
-        assert "Passed 93.5% · missed 6.5%" in text
+        assert "Passed 93.5% · funded 0.0% · missed 6.5%" in text
 
     def test_empty_winners_is_known_empty(self, tmp_path: Path) -> None:
         """No winners at all → nothing pending, nothing unknown."""
