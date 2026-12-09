@@ -116,18 +116,20 @@ next to its CRF 16–20 siblings.
 
 A soft miss passes when two normalized numbers agree: its **cost**
 (`shortfall / comparison_range`, the worst soft miss) fits the **budget** —
-the mean of the passing targets' surplus contributions, each capped at one
+the smallest of the passing targets' surplus contributions, each capped at one
 comparison range, the total at 1.0. Two guards bound the mechanism: a miss
 deeper than the **allowance** (`max(1, min(comparison_range, 100 − bar))`
 raw points) is structural and never fundable, and no budget exists while any
 hard target fails. Funded attempts and winners are visible as `≈` states (a
 `fund` column in the winning-limiter distribution) with their deficits shown —
 they are not SUBOPTIMAL. Simulation over 913 recorded chunks (two sources)
-shaped the defaults: mean budget / worst-miss cost lands skewed chunks in the
-9–12 CRF band under `high`, with the worst funded vmaf-min miss at −5.0.
+shaped the mechanism; live both-soft runs on dark content (2026-12-09) moved
+the budget aggregation from mean to min — the tightest passing target now
+gates the funding, repairing the vmaf-min floor while keeping roughly a third
+of chunks funded.
 
-Shipped profiles carry no `~` — softness is opt-in per target or per profile
-layer, in any composition.
+Shipped profiles mark vmaf-p10 and vmaf-min soft — softness is adjustable per
+target or per profile layer, in any composition.
 
 ## Winning-limiter distribution
 

@@ -285,7 +285,7 @@ class QualityMeasurement:
 
 # Soft-target funding policy (spec 2026-12-08 soft-target-funding, Req 8) —
 # developer-adjustable experiment knobs, deliberately NOT user config.
-_FUNDING_BUDGET = "mean"   # vouchers -> budget: mean | min | max | metricmax | sum
+_FUNDING_BUDGET = "min"    # vouchers -> budget: mean | min | max | metricmax | sum
 _FUNDING_COST   = "max"    # soft shortfalls -> cost: max | sum
 _FUNDING_SCALE  = 1.0      # budget multiplier
 _FUNDING_CAP    = 1.0      # total budget ceiling, normalized
