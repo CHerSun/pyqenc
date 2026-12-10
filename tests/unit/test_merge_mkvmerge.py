@@ -985,6 +985,62 @@ class TestMissedTargetsWarning:
 
         assert [r for r in caplog.records if r.levelno == _logging.WARNING]
 
+    def test_soft_only_miss_is_info_not_warning(self, caplog) -> None:
+        """A soft miss alone never escalates — the slack is what the target
+        set asked for.  It is named at info with the approximate bar and the
+        shortfall, stating the merge-level funding refused it."""
+        import logging as _logging
+
+        from pyqenc.models import QualityTarget
+
+        targets = [
+            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0, soft=True),
+            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
+        ]
+        metrics = _mm(vmaf_min=91.6, psnr_min=44.5)  # soft miss only, rest met
+
+        with caplog.at_level(_logging.INFO, logger="pyqenc.phases.merge"):
+            _make_phase()._log_missed_targets_warning(
+                targets, fixed_quality=False,
+                strategy_name="h265+slow", metrics_dict=metrics,
+            )
+
+        assert not [r for r in caplog.records if r.levelno == _logging.WARNING]
+        infos = [r for r in caplog.records if r.levelno == _logging.INFO]
+        assert len(infos) == 1, "exactly one info line expected"
+        msg = infos[0].getMessage()
+        assert "h265+slow" in msg and "vmaf-min" in msg and "91.6" in msg
+        assert "≈93.0" in msg, "the soft bar carries the approximate marker"
+        assert "short 1.4" in msg
+        assert "unfunded" in msg
+        assert "psnr-min" not in msg, "met metrics must not appear"
+
+    def test_hard_miss_escalates_with_soft_misses_listed(self, caplog) -> None:
+        """A hard miss keeps the WARNING; soft misses ride along with their
+        approximate-bar phrasing instead of reading as hard failures."""
+        import logging as _logging
+
+        from pyqenc.models import QualityTarget
+
+        targets = [
+            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0, soft=True),
+            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
+        ]
+        metrics = _mm(vmaf_min=91.6, psnr_min=42.8)  # hard miss + soft miss
+
+        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
+            _make_phase()._log_missed_targets_warning(
+                targets, fixed_quality=False,
+                strategy_name="h265+slow", metrics_dict=metrics,
+            )
+
+        warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
+        assert len(warnings) == 1
+        msg = warnings[0].getMessage()
+        assert "missed quality targets" in msg
+        assert "psnr-min" in msg and "42.8" in msg
+        assert "vmaf-min" in msg and "≈93.0" in msg, "soft entry keeps its marker"
+
 
 # ---------------------------------------------------------------------------
 # Fixed-run merged-output naming (TODO §86 quick fix)

@@ -28,6 +28,7 @@ from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
+    APPROXIMATE_INDICATOR_SYMBOL,
     BRACKET_LEFT,
     BRACKET_RIGHT,
     FAILURE_SYMBOL_MINOR,
@@ -1291,11 +1292,13 @@ class MergePhase(Phase[MergePhaseResult]):
         strategy_name:   str,
         metrics_dict:    MeasuredMetrics,
     ) -> None:
-        """Log a WARNING naming every target this strategy missed, with wanted vs actual.
+        """Report every target this strategy missed, with wanted vs actual.
 
-        The completion line and the summary table stay neutral; this is the single
-        place a missed target is escalated to warning level so the reason is
-        immediately visible where the merge happened.
+        The completion line and the summary table stay neutral; this is the
+        single place a miss is escalated so the reason is immediately visible
+        where the merge happened.  Hard misses escalate to WARNING; soft
+        misses — the slack the target set asked for — are named at info with
+        their shortfall, and escalate only alongside a hard miss.
 
         Suppressed on fixed-quality runs: the config targets are search-tuned
         vocabulary and would read as all-miss noise at a fixed knob — the
@@ -1309,12 +1312,23 @@ class MergePhase(Phase[MergePhaseResult]):
         """
         if fixed_quality:
             return
-        # Reached only on a MISS verdict (the caller's gate) — every named
-        # miss is a real one; funded passes never get here.
-        missed: list[str] = []
+        # Reached only on a MISS verdict (the caller's gate) — funded passes
+        # never get here.  A hard miss is broken delivery; a soft miss is the
+        # slack the user asked for, so it never escalates on its own — it is
+        # named at info with its shortfall and the unfunded state instead.
+        missed:     list[str] = []
+        soft_below: list[str] = []
         for target in quality_targets:
             value = metrics_dict.get(target.identity)
-            if value is not None and value < target.value:
+            if value is None or value >= target.value:
+                continue
+            if target.soft:
+                soft_below.append(
+                    f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
+                    f"(bar {APPROXIMATE_INDICATOR_SYMBOL}{fmt_metric_value(target.value)}, "
+                    f"short {fmt_metric_value(target.value - value)})"
+                )
+            else:
                 missed.append(
                     f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
                     f"(target ≥ {fmt_metric_value(target.value)})"
@@ -1322,7 +1336,12 @@ class MergePhase(Phase[MergePhaseResult]):
         if missed:
             logger.warning(
                 "%s %s missed quality targets: %s",
-                WARNING_SYMBOL, strategy_name, ";  ".join(missed),
+                WARNING_SYMBOL, strategy_name, ";  ".join(missed + soft_below),
+            )
+        elif soft_below:
+            logger.info(
+                "%s %s soft targets below bar (unfunded at merge level): %s",
+                APPROXIMATE_INDICATOR_SYMBOL, strategy_name, ";  ".join(soft_below),
             )
 
     def _render_merge_summary(self, summaries: list[StrategyRow], output_dir: Path) -> None:
