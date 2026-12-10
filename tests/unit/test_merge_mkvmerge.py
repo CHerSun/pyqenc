@@ -1430,10 +1430,14 @@ class TestMergeYamlReplayAggregate:
 
 
 def _summary_block(caplog_text: str) -> str:
-    """The rendered summary block: from the convention line to the
-    output-location line (the table + the below-table audit line)."""
+    """The rendered summary block: from the basis convention line to the
+    output-location line (the table + the below-table audit line).
+
+    The anchor is the ``targets: ◎`` / ``anchor: ◎`` basis declaration — a bare
+    ``"targets:"`` substring also matches the key-params ``Hard targets:`` /
+    ``Soft targets:`` lines, which start the block too early."""
     lines = caplog_text.splitlines()
-    start = next(i for i, ln in enumerate(lines) if "anchor:" in ln or "targets:" in ln)
+    start = next(i for i, ln in enumerate(lines) if "anchor: ◎" in ln or "targets: ◎" in ln)
     end = next(i for i, ln in enumerate(lines) if "Merged video files Location:" in ln)
     return "\n".join(ln for ln in lines[start:end] if ln.strip())
 

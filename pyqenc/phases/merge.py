@@ -413,7 +413,12 @@ class MergePhase(Phase[MergePhaseResult]):
             kv["Quality:"] = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in strategies]
-            kv["Targets:"] = [str(t) for t in plan.targets]
+            hard_targets = [str(t) for t in plan.targets if not t.soft]
+            soft_targets = [str(t) for t in plan.targets if t.soft]
+            if hard_targets:
+                kv["Hard targets:"] = hard_targets
+            if soft_targets:
+                kv["Soft targets:"] = soft_targets
 
         fmt_key_value_table(kv)
 
