@@ -36,8 +36,6 @@ from pyqenc.constants import (
     SUCCESS_SYMBOL_MAJOR,
     SUCCESS_SYMBOL_MINOR,
     TEMP_SUFFIX,
-    TIME_SEPARATOR_MS,
-    TIME_SEPARATOR_SAFE,
     WARNING_SYMBOL,
 )
 from pyqenc.models import (
@@ -912,7 +910,7 @@ class MergePhase(Phase[MergePhaseResult]):
                             create_quality_plot(
                                 chunks        = quality_data,
                                 output_path   = quality_plot_path,
-                                title         = f"{qlabel}\n{output_file.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")}",
+                                title         = f"{qlabel}\n{output_file.stem}",
                                 quality_label = qlabel,
                             )
                             logger.debug("  Quality plot saved: %s", quality_plot_path.name)

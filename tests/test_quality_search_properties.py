@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import ClassVar
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.models import FundingPolicy, QualityTarget
@@ -22,7 +22,7 @@ from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 # Metric types available for property tests
 FUNDING = FundingPolicy(scale=1.0, maximum=1.0)
-"""The tests' funding policy - identity values, the config defaults' twin."""
+"""The tests' funding policy - identity values."""
 
 _METRIC_TYPES = [MetricType.VMAF, MetricType.SSIM, MetricType.PSNR]
 
@@ -544,12 +544,77 @@ class TestQualitySearchProperties:
         assert _run(case)[0] == _run(mirrored)[0]
 
 
+_FUNDING_CASES: list[tuple[MetricType, str]] = [
+    (MetricType.VMAF, "min"), (MetricType.VMAF, "p10"), (MetricType.VMAF, "median"),
+    (MetricType.SSIM, "median"), (MetricType.SSIM, "min"),
+    (MetricType.PSNR, "median"),
+]
+"""Distinct metric-statistic pairs a funding verdict case may combine."""
+
+_FUNDING_BARS: dict[MetricType, tuple[float, float]] = {
+    MetricType.VMAF: (70.0, 95.0),
+    MetricType.SSIM: (85.0, 98.5),
+    MetricType.PSNR: (35.0, 65.0),
+}
+"""Bar ranges that keep the shares drawn below inside every metric's allowance
+and leave a passing hard target enough headroom above its bar to cover them."""
+
+_MAX_FUNDING_SHARE = 0.2
+"""Largest normalized surplus or shortfall the generator draws."""
+
+
+@st.composite
+def st_soft_target_barely_passing(
+    draw: st.DrawFn,
+) -> tuple[list[QualityTarget], TargetedMetrics, TargetedMetrics]:
+    """Draw two measurements of one target set shaped like the guarded bug, the
+    second at least as good on every target: one soft target crosses its bar
+    by a small margin, another keeps missing, and every hard target passes with
+    a surplus no smaller than that miss. Magnitudes are shares of the metric's
+    comparison range."""
+    unit  = st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False)
+    share = st.floats(min_value=0.0, max_value=_MAX_FUNDING_SHARE, allow_nan=False, allow_infinity=False)
+    chosen  = draw(st.permutations(_FUNDING_CASES))
+    missing = chosen[0]   # the soft target that keeps missing
+    crossed = chosen[1]   # the soft target that crosses its bar
+    hard    = chosen[2:2 + draw(st.integers(min_value=1, max_value=3))]
+    extra   = chosen[2 + len(hard):][:draw(st.integers(min_value=0, max_value=2))]
+    cost        = draw(share) + 0.02
+    cost_after  = draw(st.floats(min_value=0.0, max_value=cost, allow_nan=False, allow_infinity=False))
+
+    targets:  list[QualityTarget]        = []
+    weaker:   dict[MetricStatKey, float] = {}
+    stronger: dict[MetricStatKey, float] = {}
+
+    def add(case: tuple[MetricType, str], *, soft: bool, before: float, after: float) -> None:
+        metric_type, statistic = case
+        b_lo, b_hi = _FUNDING_BARS[metric_type]
+        bar  = draw(st.floats(min_value=b_lo, max_value=b_hi, allow_nan=False, allow_infinity=False))
+        span = metric_type.info.comparison_range
+        identity = MetricStatKey.parse(f"{metric_type.value}-{statistic}")
+        targets.append(QualityTarget(identity=identity, value=bar, soft=soft))
+        weaker[identity]   = bar + before * span
+        stronger[identity] = bar + after * span
+
+    add(missing, soft=True, before=-cost, after=-cost_after)
+    add(crossed, soft=True, before=-draw(share), after=draw(share) * draw(unit))
+    for case in hard:
+        headroom = (_ACTUAL_RANGES[case[0]][1] - _FUNDING_BARS[case[0]][1]) / case[0].info.comparison_range
+        before   = draw(st.floats(min_value=cost, max_value=headroom, allow_nan=False, allow_infinity=False))
+        after    = draw(st.floats(min_value=before, max_value=headroom, allow_nan=False, allow_infinity=False))
+        add(case, soft=False, before=before, after=after)
+    for case in extra:
+        shortfall = draw(share)
+        add(case, soft=True, before=-shortfall, after=-shortfall * draw(unit))
+    return targets, TargetedMetrics(weaker), TargetedMetrics(stronger)
+
+
 class TestFundingVerdictProperties:
     """Invariants of the verdict taxonomy (spec 2026-12-08 soft-target-funding).
 
-    Guards the two-sided safety of funded soft misses through the public
-    verdict: no hard failure is ever funded, no beyond-allowance miss is
-    ever funded, and improving any metric can never flip a pass to a fail.
+    Guards the funded soft misses through the public verdict: no hard failure
+    is ever funded, no beyond-allowance miss is ever funded, and improving a
+    measurement never flips a pass to a miss.
     """
 
     TARGETS: ClassVar[list[QualityTarget]] = [
@@ -580,15 +645,30 @@ class TestFundingVerdictProperties:
         """A soft miss deeper than the allowance (7.3 points here) stays a failure."""
         assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, FUNDING) is QualityVerdict.MISS
 
-    @given(
-        ssim_a=st.floats(min_value=90.0, max_value=100.0),
-        vmin_a=st.floats(min_value=70.0, max_value=100.0),
-        ssim_b=st.floats(min_value=90.0, max_value=100.0),
-        vmin_b=st.floats(min_value=70.0, max_value=100.0),
-    )
-    def test_verdict_is_monotone_in_every_metric(self, ssim_a, vmin_a, ssim_b, vmin_b):
-        """Improving any metric never flips a pass to a fail."""
-        assume(ssim_a <= ssim_b and vmin_a <= vmin_b)
-        weaker = QualitySearch.verdict(self._metrics(ssim_a, vmin_a), self.TARGETS, FUNDING)
-        stronger = QualitySearch.verdict(self._metrics(ssim_b, vmin_b), self.TARGETS, FUNDING)
-        assert (weaker is QualityVerdict.MISS) or (stronger is not QualityVerdict.MISS)
+    def test_barely_passing_soft_target_keeps_a_better_attempt_funded(self) -> None:
+        """Bug guarded: a soft target that barely passed fed the budget a near-zero
+        voucher, the minimum collapsed, and a strictly better attempt was judged
+        a miss."""
+        targets = [
+            QualityTarget.parse("psnr-med:46"),
+            QualityTarget.parse("ssim-med:~98.5"),
+            QualityTarget.parse("vmaf-min:~92.7"),
+        ]
+        weaker   = _tm(**{"psnr-med": 50.0, "ssim-med": 98.0, "vmaf-min": 92.5})
+        stronger = _tm(**{"psnr-med": 50.5, "ssim-med": 98.2, "vmaf-min": 93.0})
+        assert QualitySearch.verdict(weaker, targets, FUNDING) is QualityVerdict.FUNDED
+        assert QualitySearch.verdict(stronger, targets, FUNDING) is QualityVerdict.FUNDED
+
+    @given(case=st_soft_target_barely_passing())
+    @settings(max_examples=200)
+    def test_improving_a_measurement_never_flips_a_pass_to_a_miss(
+        self,
+        case: tuple[list[QualityTarget], TargetedMetrics, TargetedMetrics],
+    ) -> None:
+        """Bug guarded: with two or more soft targets, a soft target that barely
+        passed fed the budget a near-zero voucher, the minimum collapsed, and a
+        strictly better attempt was judged a miss."""
+        targets, weaker, stronger = case
+        weaker_verdict   = QualitySearch.verdict(weaker, targets, FUNDING)
+        stronger_verdict = QualitySearch.verdict(stronger, targets, FUNDING)
+        assert (weaker_verdict is QualityVerdict.MISS) or (stronger_verdict is not QualityVerdict.MISS)

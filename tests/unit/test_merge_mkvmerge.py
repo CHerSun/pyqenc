@@ -28,7 +28,6 @@ Covers:
 - Stale ``.tmp`` twins are swept at recovery (remove_stale_tmp_files)
 """
 
-import contextlib
 import json
 import os
 import tempfile
@@ -143,13 +142,13 @@ def _encoded_chunk(path: Path, chunk_id: str, strategy_name: str):
             frame_count = 24,
             crop        = CropParams(),
         ),
-        chunk    = _make_chunk_window(path.parent / "source.mkv", chunk_id),
+        chunk    = _make_chunk_window(path.parent / "source.mkv"),
         strategy = strategy,
     )
 
 
-def _make_chunk_window(source, chunk_id):
-    """A minimal VideoStreamChunk for the fixture."""
+def _make_chunk_window(source):
+    """A minimal VideoStreamChunk for the fixture — a 0.0-1.0 s window."""
     from pyqenc.models import CropParams
     from pyqenc.stream_model import (
         ExtendedVideoStream,
@@ -159,15 +158,6 @@ def _make_chunk_window(source, chunk_id):
         VideoStreamInfo,
     )
 
-    start, end = 0.0, 1.0
-    if "-" in chunk_id:
-        with contextlib.suppress(ValueError):
-            from pyqenc.stream_model import VideoStreamChunk as _VSC
-            bounds = _VSC.parse_chunk_id(chunk_id, ExtendedVideoStream(
-                stream=VideoStream(file=ProbedFile(fingerprint=_STUB_SOURCE_FP, path=source), info=VideoStreamInfo(track_id=0)),
-                frame_count=24, crop=CropParams(),
-            ))
-            start, end = bounds.start_timestamp, bounds.end_timestamp
     return VideoStreamChunk(
         stream = ExtendedVideoStream(
             stream = VideoStream(
@@ -177,8 +167,8 @@ def _make_chunk_window(source, chunk_id):
             frame_count = 24,
             crop        = CropParams(),
         ),
-        start_timestamp = start,
-        end_timestamp   = end,
+        start_timestamp = 0.0,
+        end_timestamp   = 1.0,
         frame_count     = 24,
     )
 

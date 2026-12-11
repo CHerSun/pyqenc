@@ -180,12 +180,13 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
 
+**Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.
 - On-disk identity keys mix the two forms: `(chunk.safe_name(), strategy.display_name())` (`encoding.py`).
 - File-name builders take the id as a string: `EncodedChunk.format_attempt_file_name(chunk_id, …)` and its siblings.
-- Consumers holding a file where the object belongs and rebuilding a display form from its name: the measurer's titles and `parse_chunk_id` (§196).
 
 Naming accessors, reviewed 2026-12-11 (analysis only, no code changed):
 
@@ -194,12 +195,21 @@ Naming accessors, reviewed 2026-12-11 (analysis only, no code changed):
 - Three consumer rules, one expression each: read the identity — `f"{x}"`; join into a path — `path / x`; point the user at the on-disk artifact (a name to copy-paste from a log) — `x.safe_name()`. The doctrine files all logging under the display name today and has no third rule.
 - Verified for the shared members: a plain mixin delivers them on pydantic models, dataclasses and Enums; a class decorator fails `ty` (an injected method is invisible to it); a `Protocol` cannot be the base (metaclass conflict with pydantic and Enums). A bare `Protocol` declaration is not worth the effort (user, 2026-12-11). Open: one plain mixin or written per class.
 - Known costs: padded output needs `str(x)` (a format spec on the object raises); `Stream` keeps its must-implement contract through an abstract `__str__`; the call sites are a mechanical rename, no `safe_name()` site changes.
-- The chunk keeps its `꞉` / `․` id as the single override of "filesystem name = sanitized display name" (user, 2026-12-11) — see §196.
+- The chunk keeps its `꞉` / `․` id as the single override of "filesystem name = sanitized display name" (user, 2026-12-11).
 - Off-doctrine accessor still open: the crop `display()` accessor (`display()` instead of `__str__`; the user is unsure whether crop is in scope). Chart labels are deliberately not names: `StatisticType.display`, `MetricInfo.name`.
+
+Name strings instead of objects in the phase path, reviewed 2026-12-11 (analysis only, no code changed):
+
+- The encoding to-do list (`_recover_pairs`, `encoding.py`) is keyed by two name strings, `(chunk.safe_name(), strategy.display_name())`; `_pair_rows_from`, `_encode_pairs`, `EncodingPhase._execute` and `OptimizationPhase._execute` turn objects into names to look a row up, and rebuild name → object maps (`chunk_by_id`, `chunks_by_id`, `strategy_by_name`) to get them back.
+- Result records carry the names while the caller holds the objects: `_ChunkEncodingResult.chunk_id` / `.strategy`, `AttemptMetadata.chunk_id` / `.strategy` (`models.py`), `_EncodingResult.encoded_chunks` (winners grouped by display name) and `.failed_chunks` (name pairs), `EncodingPhaseResult.encoded_chunks` (regrouped on every access).
+- Lookups by name in merge and optimization: `_pending_reasons` and `_collect_quality_data(strategy: str)` (`merge.py`); `_selected_names` mapped back through `by_name` in `_make_result` — the "selection escaped the plan" assert exists only because names can drift —, `_wipe_strategies(names)`, `winners_by_strategy`, `winners_by_chunk` (`optimization.py`).
+- Checked by running: a chunk is not hashable — `hash(chunk)` raises `TypeError: unhashable type: 'CropParams'` (the unfrozen `CropParams` nests through the stream); `CodecConfig` is unfrozen too, so `Strategy` is probably the same. An object-keyed table needs rows in a list, or those models frozen first.
+- Left as is on purpose: names persisted as sidecar text and matched by equality — `OptimizationSidecar.test_chunks`, `EncodingSidecar.frames`, the winner-set fingerprint (`merge.py`); a different key invalidates existing work dirs for no gain.
+- Candidates, not mandates: `quality_labels` goes (the label is `strategy.codec.quality_label`); the result records get `chunk` and `strategy` fields; the to-do list becomes rows holding both objects; then the merge and optimization maps. Four prod files, no behavior or on-disk change.
 
 Old code used `str` directly in many places. Instead of Paths, instead of strategies, profiles, etc. We've moved to objects & classes since then. Single instanciacion where possible. strings instead of objects could be used for serialization/deserialization, but only to directly recover to objects. Legitimate usages for `str` do exist, like messages. But if it masks object usage - this must not happen.
 
-See also 104, 196, 122.
+See also 104, 122.
 
 ---
 
@@ -494,8 +504,6 @@ the ruler-less table discussion)
 
 
 ## 134. Names and constants
-
-CHUNK_NAME_PATTERN is still in use. Target - both name derivation and parsing to be owned by the relevant class.
 
 ```
 CROP_SOURCE_MANUAL = "manual"
@@ -1313,46 +1321,48 @@ setup is inert under pytest); suite behavior is order-independent.
 
 ---
 
-## 196. File names are parsed back into identities instead of consumers getting the object — needs thinking
+## 197. `pyqenc measure` — inputs sharing a stem overwrite each other's outputs — needs thinking
 
-Found 2026-12-11 in the naming review (§89).
+Found 2026-12-11 in the file-name review (§89).
 
-The chunk id is made to print time that looks like time
-(`00꞉00꞉05․756-00꞉00꞉15․182`) and stays that way — the one override of
-"filesystem name = sanitized display name". It causes no problem in the
-direct form, object → `safe_name()`. The problem is a consumer going the other
-way, file name → object or display form. Find that direction and remove it.
+`run_measure` (`phases/measure.py`) derives every output of a video from its bare file stem and never checks the stems for uniqueness. The source and every distorted video take the same forms: the screenshots directory `measure/<stem>/`, the graph `measure/<stem>.png`, the sidecar `measure/<stem>.yaml`, and each screenshot `<timestamp>_<stem>.png`.
 
-Where:
+- Source and distorted with one stem (`measure test.mkv encoded\test.mkv`): both write their screenshots into one directory under the same file names, so only one set of frames survives.
+- Two distorted videos with one stem: one screenshots directory, one graph, one sidecar; the summary table shows two identical row labels.
+- The result dataclasses' field comments name `<stem>.screenshots/` directories (`DistortedMeasureResult`, `MeasureResult`); the code writes the bare stem.
 
-- `VideoStreamChunk.parse_chunk_id` and `CHUNK_NAME_PATTERN` have no caller in
-  prod — tests only. Recovery is presence-based everywhere: list the
-  directory, build the expected names, consume the matches, delete the
-  leftovers.
-- The measurer (`utils/visualization.py`) receives a `Path`, not the chunk, and
-  rebuilds a readable title from the stem by hand —
-  `encoded.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")`
-  — for the progress bar and for the plot. No caller passes `bar_title`, so
-  the hand-made reverse is the only source.
-- The quality-plot title in `phases/merge.py` carries the same expression; a
-  no-op there (its stem is the merged output's, which holds no chunk id).
+Reproduced 2026-12-11, screenshots-only, `--screenshots 3`:
 
-Review:
+- source and distorted with one stem — the log reports `Screenshots taken: 6 out of 6`, and `measure/<stem>/` holds 3 files;
+- a differently named source with two distorted videos of one stem — `9 out of 9` reported, 6 files on disk.
 
-- Who else derives an identity or a display form from a file name; the list
-  above is the 2026-12-11 state.
-- Whether these consumers can reuse the phase mechanics and receive ready
-  classes (winners) instead of paths — the title then comes from the object,
-  and the parser, the pattern and the hand-made reverses go.
-
-Expected behaviour: names flow one way, object → name; nothing derives an
-identity or a display form from a file name.
-
-See also 89, 104, 122.
+Expected behaviour: the run detects a stem collision before writing anything, and colliding outputs get names that tell the videos apart.
 
 ---
 
-## Last known = 196
+## 198. Decouple attempt scoring from the search — needs thinking
+
+Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry, especially with two or more soft targets — decouple attempt scoring from the search.
+
+Findings and fix so far (2026-12-11): the budget was the smallest voucher over all passing targets, so a soft target that barely passed collapsed it and an attempt that was better on every metric was judged a miss — with two or more soft targets only. Confirmed on the measured attempts of the farm: 34 to 109 flips per shipped soft profile, none under the hard-only ones; and with the real search on straight-line curves the result depended on the starting quality. Fixed by taking soft targets out of the budget: `_judge_attempt` (`pyqenc/quality.py`) builds it from passing hard targets only, `min` stays, and the bundled `funding_scale` and `funding_max` are 0.7. The farm replay shows no flip left; a regression test and a monotonicity property guard the verdict. The full evidence tables are in this item's history in git.
+
+What the decoupling still has to answer: the search reads only the score's sign and assumes one pass/miss boundary along quality. The rule is monotone now; an encoder's own non-monotonicity (NVENC below CQ 8, seen on one chunk of the farm) is not addressed by it.
+
+See also 199.
+
+---
+
+## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
+
+Found 2026-12-11 with the hard-targets-only budget (198): the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
+
+Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
+
+See also 198.
+
+---
+
+## Last known = 199
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.

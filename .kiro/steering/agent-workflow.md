@@ -25,6 +25,12 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 - TODO.md holds open items only. Once a plan covering an item is finalized (or the item is fixed), remove the item outright — no "resolved" sections, no rewording into a historical record. Git history and specs are the record.
 - Keep the file current: record new notable findings there.
 
+## Docs follow the change
+
+- When a change alters behaviour, a rule, a default or a name, check in the same change that the docs still state the actual state: `docs/glossary.md`, `docs/architecture.md`, the domain guides and the CLI reference, the bundled config's comments, and the docstrings of the code touched.
+- A sentence that describes the former state is updated with the change — never left for a later cleanup, and never put to the user as a question: it is part of the change.
+- Specs are not rewritten for this (`AGENTS.md`, docs writing rules).
+
 ## Tests
 
 - Tests should never check internal state, only observable behavior.

@@ -18,13 +18,14 @@ chunking:
                         # splitter's lookback, so a chunk is never scored against its neighbor
 
 encoding:
-  # Soft-target funding: how generously passing targets' surpluses pay for
-  # in-allowance soft misses. funding_scale multiplies the aggregated voucher
+  # Soft-target funding: how generously the passing hard targets' surpluses
+  # pay for in-allowance soft misses (a passing soft target never adds to the
+  # budget). funding_scale multiplies the aggregated voucher
   # budget (1.0 = the plain min of surpluses; lower = stricter funding);
   # funding_max is the absolute cap on the scaled budget, applied after the
   # scale — a normalized value, never above 1.0. No effect on all-hard runs.
-  funding_scale: 1.0
-  funding_max: 1.0
+  funding_scale: 0.7
+  funding_max: 0.7
   # Quality targets come as named bundles — target profiles. --targets accepts
   # a profile name (e.g. 'high') or raw "metric-statistic:value" pairs
   # (e.g. 'vmaf-med:96.9,vif-med:94.9'); a bare run uses default_target_profile.
@@ -36,7 +37,7 @@ encoding:
     # (worst-frame floor); vmaf carries min + p10 only (a derived vmaf-median
     # always sits below its p10 bar and could never bind).
     # DEFAULT setup includes both med, p10 and min. med is the main target, p10 is a stable floor, while min is a potentially unstable floor.
-    # DEFAULT setup is all-hard; the *-forgiving variants mark the two vmaf targets soft
+    # DEFAULT setup is all-hard; the *~ variants mark the two vmaf targets soft
     # (fundable if other metrics' surplus allows) - to avoid significant skew, like on dark
     # or blurry scenes, where vmaf deeps too low.
     ultra:               # ≈ CRF 13-14
@@ -51,7 +52,7 @@ encoding:
       - "vif-med:95.7"
       - "vif-p10:94.5"
       - "vif-min:92.4"
-    ultra-forgiving:     # ≈ CRF 13-14 with vmaf as soft targets
+    ultra~:              # ≈ CRF 13-14 with vmaf as soft targets
       - "vmaf-p10:~96.5"
       - "vmaf-min:~94.9"
       - "psnr-med:48.6"
@@ -75,7 +76,7 @@ encoding:
       - "vif-med:93.5"
       - "vif-p10:91.6"
       - "vif-min:88.5"
-    high-forgiving:      # ≈ CRF 17-18 with vmaf as soft targets
+    high~:               # ≈ CRF 17-18 with vmaf as soft targets
       - "vmaf-p10:~95.3"
       - "vmaf-min:~92.7"
       - "psnr-med:46.4"
@@ -99,7 +100,7 @@ encoding:
       - "vif-med:90.9"
       - "vif-p10:88.6"
       - "vif-min:84.5"
-    medium-forgiving:    # ≈ CRF 21-22 with vmaf as soft targets
+    medium~:             # ≈ CRF 21-22 with vmaf as soft targets
       - "vmaf-p10:~93.8"
       - "vmaf-min:~90.2"
       - "psnr-med:44.4"
@@ -123,7 +124,7 @@ encoding:
       - "vif-med:88.4"
       - "vif-p10:85.9"
       - "vif-min:81.8"
-    low-forgiving:       # ≈ CRF 25-26 with vmaf as soft targets
+    low~:                # ≈ CRF 25-26 with vmaf as soft targets
       - "vmaf-p10:~91.6"
       - "vmaf-min:~87.6"
       - "psnr-med:42.2"
@@ -138,24 +139,24 @@ encoding:
   strategies:
     # Format: "profile[+preset]" — profile is required, preset is optional (omit = codec default).
     # Wildcards: "h265*" = all h265 profiles; "*" = all profiles; "*+*" = all profiles × all presets.
-    - "h264*"           # all h264 profiles at their codec default preset (veryslow)
     - "h265*"           # all h265 profiles at their codec default preset (slow)
-    # - "av1*"          # AV1: limited hardware decoding support on older devices
-    # - "fgs-*"         # Film Grain Synthesis profiles. No grain preservation, but huge space savings. Not recommended if you like natural film grain.
-    # - "nvenc-h265-10bit-cq"  # NVENC: requires NVIDIA GPU
-    # - "vulkan*"       # Vulkan: requires GPU with Vulkan support
-  concurrency: 1          # max simultaneous (chunk, strategy) encode+measure jobs; clamped to CPU count; no benefit unless CPU is idling.
+    # - "h264*"         # all h264 profiles at their codec default preset (veryslow) - PRIVATE CODEC DATA problem when merging chunks.
+    # - "av1*"          # AV1 has limited hardware decoding support on older devices. It is also less crisp. Usable, but not recommended for quality.
+    # - "fgs-*"         # Film Grain Synthesis av1 profiles - they remove grain and replace it with synthetic one. No grain preservation by definition, but huge space savings. Not recommended if you like natural film grain.
+    # - "nvenc-h265-10bit-cq"  # NVENC: requires NVIDIA GPU. In general this works worse then software encoders, but much faster. Higher targets are not always achievable.
+    # - "vulkan*"       # Vulkan: requires GPU with Vulkan support. Vulkan encoders are not mature enough yet, in most cases a native one is recommended over vulkan.
+  concurrency: 1           # max simultaneous (chunk, strategy) encode+measure jobs; clamped to CPU count; no benefit unless CPU is idling.
   visual_hash: true        # emoji prefix on chunk log lines for visual identification
   scale_algorithm: lanczos # swscale scaler for --scale runs
-                        # valid: fast_bilinear, bilinear, bicubic (ffmpeg default), experimental,
-                        #        neighbor, area, bicublin, gauss, sinc, lanczos, spline
-                        # the target itself is per-run CLI intent (--scale), never config
+                           # valid: fast_bilinear, bilinear, bicubic (ffmpeg default), experimental,
+                           #        neighbor, area, bicublin, gauss, sinc, lanczos, spline
+                           # the scaling resolution target itself is per-run CLI intent (--scale)
 
 optimization:
   # Runs unless disabled per-run with --no-optimize (the plan carries the mode, not this config).
   tolerance: 5.0 # strategies within this % of the best size are all kept
   basis:                   # rules picking the chunks the strategies are tested on
-    coverage: 1.0          # % of all chunks forming the basis
+    coverage: 1.5          # % of all chunks forming the basis
     min_chunks: 3          # floor for small videos
     skip_start: 10.0       # % of the chunk list skipped at the head —
     skip_end: 10.0         #   and at the tail; opening/closing segments are unrepresentative
@@ -163,8 +164,8 @@ optimization:
 measurement:
   sampling: 1  # measure every N-th frame; 1 = every frame; higher = faster but less precise
                # applies to quality checks during encoding, merge verification, and measure command
-               # per-chunk override: short chunks automatically get a lower factor (keeps
-               # >=20 VMAF readings for the statistics after the first-frame exclusion)
+               # per-chunk override: short chunks automatically get a lower factor (tries to keep
+               # >=min_scene_length readings for the statistics, so it could drop to 1 for short chunks)
   concurrency: 1  # max videos 'pyqenc measure' processes simultaneously (one task per video:
                   # screenshots + measurement); clamped to CPU count; no benefit unless CPU is idling.
 
@@ -250,28 +251,33 @@ audio:
     #  filters: [to_stereo_lfe, peaknorm, dynaudnorm, aac]
 
   select: []                      # empty (default) = process ALL extracted audio tracks
-    # Uncomment and adapt entries below to process only specific tracks. Each
-    # entry is matched (case-insensitively) against a track's conventional
+    # To add selectors - delete the `[]` above and add entries below, like 
+    # examples show.
+    #
+    # Selectors allow to better pick which audio to process.
+    #
+    # Each entry is matched (case-insensitively) against a track's conventional
     # string "lang=<code> ch=<layout> title=<text>" (ch= uses the faithful
     # source token, e.g. ch=5.1(side)). Entries are ADDITIVE — every entry
     # contributes its picked tracks and the results are combined (deduplicated).
     #
     # Within one entry: candidates = tracks matching `for` and NOT matching
-    # `exclude`. If `prefer` is given, the FIRST tier matching >=1 candidate
-    # wins and contributes ALL its matches (tiers are never merged); if no tier
-    # matches, the implicit fallback contributes all candidates.
+    # `exclude`. If `prefer` is given with multiple values - the FIRST tier 
+    # matching >=1 candidate wins and contributes ALL its matches (tiers are 
+    # never merged); if no tier matches, the implicit fallback contributes
+    # all candidates.
     #
-    # Example 1 — all Russian dubs, but drop commentary tracks by title:
+    # Example 1 — for russian language drop any commentary tracks and prefer dubs,
+    # fallback to all, if no explicitly marked dubs are found:
     # - for: "lang=rus"
     #   exclude: "comment|коммент"
     #   prefer: ["dub|дубляж"]
     #
-    # Example 2 — English, preferring 7.1, then 5.1, else any English track:
+    # Example 2 — English, all tracks, preferring 7.1, then 5.1, else any English track:
     # - for: "lang=eng"
     #   prefer:
     #     - "ch=7.1"            # first choice: 7.1
     #     - "ch=5.1"            # second choice: 5.1
-    #     # no third tier -> implicit fallback: any English track
 
 # CODEC DEFINITIONS
 # encoder_args templated values: {quality}, {preset}, {profile_args}, {vf}
@@ -281,19 +287,9 @@ codecs:
     quality_granularity: 0.5     # Codec min granularity: 0.1. Balanced: 0.5. Below balanced often bit-identical and convergence takes more steps.
     quality_range: [2.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     default_quality: 18.0
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
     default_preset: veryslow     # affordable on modern CPUs, boosts quality
-    presets:
-      - ultrafast
-      - superfast
-      - veryfast
-      - faster
-      - fast
-      - medium
-      - slow
-      - slower
-      - veryslow
-      - placebo
+    presets: [ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo]
     encoder_args:
       - "-c:v"
       - "libx264"
@@ -314,20 +310,10 @@ codecs:
     quality_granularity: 0.5     # Codec min granularity: 0.25. Balanced: 0.5. Below balanced often bit-identical and convergence takes more steps.
     quality_range: [2.0, 30.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-30.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     default_quality: 18.0
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: slow         # measured optimum: the quality knee AND the rate-efficiency winner; slower buys
-                                 # nothing at ~4x time, medium costs +18% size at equal quality (docs/preset-comparison.md)
-    presets:
-      - ultrafast
-      - superfast
-      - veryfast
-      - faster
-      - fast
-      - medium
-      - slow
-      - slower
-      - veryslow
-      - placebo
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: slow
+    presets: [ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo]
+             # slow gives optimum quality, but slow; medium looses ~18% bits/quality, but nearly 2 times faster; slower - 4 times slower, no gain. (docs/preset-comparison.md)
     encoder_args:
       - "-c:v"
       - "libx265"
@@ -344,10 +330,10 @@ codecs:
   nvenc-h265-10bit-cq:           # HEVC NVENC — CQ (Constant Quality) mode; perceptual quality control, analogous to CRF
     quality_label: CQ
     quality_granularity: 0.5     # NVidia Video Codec SDK 8.0+ (2017+) supports granularity of 1/256 (~0.004) under the hood. 0.5 is a balanced granularity.
-    quality_range: [2.0, 34.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-34.0. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
+    quality_range: [6.0, 34.0]   # Codec full range: 0.0-51.0. Balanced: 6.0-34.0. NVenc starts behaving inconsistently below CQ~=8.0, curve becomes non-monotonic. Best quality is often achieved at 7.0-7.5 levels. No reason to drop below 6.0 in my tests.
     default_quality: 18.0
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: p7           # p7 = highest quality; speed difference between presets is negligible on modern GPUs
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: p7           # p7 gives best quality; could be slow on older / heavily utilized GPUs; p5-p6 is recommended for streaming.
     presets: [p1, p2, p3, p4, p5, p6, p7]
     encoder_args:
       - "-vf"
@@ -375,8 +361,8 @@ codecs:
     quality_range: [2, 34]       # Codec full range: 0-51. Balanced: 6-34. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     quality_granularity: 1       # int
     default_quality: 18
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: p7
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: p7           # p7 gives best quality; could be slow on older / heavily utilized GPUs; p5-p6 is recommended for streaming.
     presets: [p1, p2, p3, p4, p5, p6, p7]
     encoder_args:
       - "-vf"
@@ -397,10 +383,10 @@ codecs:
     quality_label: "Mbit/s"
     quality_granularity: 0.5     # 0.5 Mbit/s step; too fine wastes iterations, too coarse overshoots
     quality_range: [99.5, 0.5]   # Mbit/s; reversed (higher = better); upper bound is a practical cap
-    quality_max_step: 10.0
+    quality_max_step: 10.0       # Mbit/s; to avoid huge step up. Not really tested well.
     default_quality: 20.0
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: p7
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: p7           # p7 gives best quality; could be slow on older / heavily utilized GPUs; p5-p6 is recommended for streaming.
     presets: [p1, p2, p3, p4, p5, p6, p7]
     encoder_args:
       - "-vf"
@@ -424,9 +410,9 @@ codecs:
     quality_range: [2, 40]       # Codec full range: -1-255. -1 is auto, must be excluded. Balanced: 6-40. Extending better edge - now we have a proper quality search with sweet spot and a soft-targetting option.
     quality_granularity: 1       # int
     default_quality: 20
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: any          # hevc_vulkan has no presets
-    presets: ["any"]
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: any          # hevc_vulkan has no presets, `any` is just a placeholder from encoder
+    presets: [any]
     pre_input_args:
       - "-hwaccel"
       - "vulkan"
@@ -462,12 +448,12 @@ codecs:
     quality_granularity: 1.0     # 0.25 is accepted but produces binary-identical steps; integer steps are reliable, until bit-identical sources are properly supported by search
     quality_range: [2.0, 30.0]   # Codec full range: 0.0-63.0 Balanced: 4.0-30.0. AV1 is tuned for clean content — grain preservation needs lower CRF. Below 4 quality measured behaves non-linearly.
     default_quality: 18.0
-    resolution_granularity: 2   # pixel granularity of output dimensions (4:2:0 needs even)
-    default_preset: "4"          # measured (§140): 4 matches 3's delivered quality in fixed AND searched runs
-                                 # at ~half the encode time; 2 is the pinned-CRF quality/grain alternative
-                                 # (best at fixed -q, but +16.7% size under searched targets); see
-                                 # docs/preset-comparison.md
-    presets: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"] # 0 - slowest; 2+ recommended for grain; 12 max for normal use; 13 - not recommended.
+    resolution_granularity: 2    # pixel granularity of output dimensions (4:2:0 needs even)
+    default_preset: "4"          # quoted to make it a string. On choice see docs/preset-comparison.md:
+                                 # - 4 matches 3's delivered quality in fixed AND searched runs at ~half the encode time;
+                                 # - 2 is the pinned-CRF quality/grain alternative (+16.7% size for searched targets; 1 or 2 is recommended for grain retention); 
+    presets: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]
+             # 0 - slowest (unreasonable?); 1-2 recommended for grain retention; 4 - sweet spot per our research; 12 max for normal use; 13 - not recommended by devs.
     encoder_args:
       - "-c:v"
       - "libsvtav1"

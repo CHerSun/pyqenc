@@ -1,8 +1,6 @@
 """Module-level constants for pyqenc."""
 # CHerSun 2026
 
-import re
-
 THRESHOLD_ATTEMPTS_WARNING = 10
 """Threshold for warning about excessive encoding attempts."""
 
@@ -140,19 +138,11 @@ TIMESTAMPS_FILENAME = "timestamps.txt"
 CHAPTERS_FILENAME = "chapters.xml"
 """Filename for the extracted chapter edition produced by ExtractionPhase."""
 
-# Artifact discovery patterns
-CHUNK_NAME_PATTERN = re.compile(
-    r"^(?:\d{2,}꞉\d{2}꞉\d{2}․\d{3})-(?:\d{2,}꞉\d{2}꞉\d{2}․\d{3})$"
-)
-"""Regex that validates and matches timestamp-based chunk ids composed by
-``VideoStreamChunk.format_chunk_id``.  A stem has the form
-``HH꞉MM꞉SS․mmm-HH꞉MM꞉SS․mmm`` where ``꞉`` is ``TIME_SEPARATOR_SAFE`` and
-``․`` is ``TIME_SEPARATOR_MS``."""
-
 # Audio processing — filename conventions
 CHAIN_FILENAME_SUFFIX = " chain="
 """Filename suffix marking a produced chain output: ``<stream name> chain=<name>.<ext>``.
-The chain name that follows is parsed back out for exact-name artifact invalidation."""
+Recovery and invalidation compose this name from the live tracks and chains and
+match it against the directory listing; it is never parsed back."""
 
 # ffmpeg argument tokens (used when building audio chain commands)
 FFMPEG_EXECUTABLE = "ffmpeg"

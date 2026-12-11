@@ -368,7 +368,8 @@ def _judge_attempt(
 
     The decision core every verdict readout derives from — the per-target
     classification (pass / fundable miss / fail) and the funding budget
-    check live here and nowhere else.
+    check live here and nowhere else. Only passing hard targets feed the
+    budget; a passing soft target never does.
 
     Args:
         metrics:         The targeted metric subset, already normalized.
@@ -394,7 +395,7 @@ def _judge_attempt(
     fail_score   = 0.0
     pass_score   = 0.0
     any_fail     = False
-    vouchers: dict[MetricStatKey, float] = {}   # capped normalized surpluses of passing targets
+    vouchers: dict[MetricStatKey, float] = {}   # capped normalized surpluses of passing hard targets
     costs:     list[float]     = []   # normalized shortfalls of fundable soft misses
     margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
     funded:    list[tuple[QualityTarget, float]] = []  # in-allowance soft misses
@@ -413,7 +414,11 @@ def _judge_attempt(
 
         if deficit >= 0.0:
             pass_score += normalized
-            vouchers[target.identity] = min(normalized, 1.0)
+            # Soft targets do not fund: with min or mean aggregation their
+            # vouchers make the budget unstable, so it comes from passing
+            # hard targets only.
+            if not target.soft:
+                vouchers[target.identity] = min(normalized, 1.0)
             margins.append((deficit, info.acceptance_delta))
         elif target.soft and -deficit <= _miss_allowance(target):
             costs.append(-normalized)
@@ -458,9 +463,9 @@ def _score_attempt(
     - Positive: the attempt passes — hard targets all met and every soft
       miss funded (spec 2026-12-08 soft-target-funding): two normalized
       numbers decide, ``cost = max(shortfall / comparison_range)`` over
-      in-allowance soft misses against ``budget = min over passing targets
-      of min(surplus / comparison_range, 1.0)``, scaled by the policy's
-      scale and capped at its maximum.  Value is
+      in-allowance soft misses against ``budget = min over passing hard
+      targets of min(surplus / comparison_range, 1.0)``, scaled by the
+      policy's scale and capped at its maximum.  Value is
       ``sum(surplus / comparison_range) - sum(shortfall / comparison_range)``.
     - Negative: at least one target fails — a hard miss, a soft miss beyond
       its allowance, or a soft miss whose cost exceeds the budget.
@@ -497,7 +502,7 @@ class QualityVerdict(Enum):
     Attributes:
         PASS:   Every target met strictly.
         FUNDED: Hard targets met and every soft miss funded by the passing
-                surpluses (spec 2026-12-08 soft-target-funding).
+                hard targets' surpluses (spec 2026-12-08 soft-target-funding).
         MISS:   A hard miss, a soft miss beyond its allowance, an unfunded
                 miss, or a target missing from the measured set.
     """

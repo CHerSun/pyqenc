@@ -302,48 +302,6 @@ class TestMergedVideoNames:
 
 
 # ---------------------------------------------------------------------------
-# Chunk id — naming round-trips (Req 15.9)
-# ---------------------------------------------------------------------------
-
-_MS_QUANTIZED_WINDOWS = [
-    (0.0, 13.33),
-    (584.917, 1169.833),
-    (3600.125, 7325.0),
-    (86_399.999, 86_400.0),
-]
-
-
-class TestChunkIdRoundTrips:
-    @pytest.mark.parametrize(("start", "end"), _MS_QUANTIZED_WINDOWS)
-    def test_parse_format_inverse(self, start: float, end: float) -> None:
-        """parse(format(x)) == x: the id alone reconstructs the window exactly
-        for ms-quantized timestamps — the basis of trustworthy recovery."""
-        chunk = VideoStreamChunk.parse_chunk_id(
-            VideoStreamChunk.format_chunk_id(start, end), _extended(),
-        )
-        assert chunk.start_timestamp == start
-        assert chunk.end_timestamp == end
-
-    @pytest.mark.parametrize(("start", "end"), _MS_QUANTIZED_WINDOWS)
-    def test_format_parse_inverse(self, start: float, end: float) -> None:
-        """format(parse(s)) == s: formatting a parsed window reproduces the id
-        byte-for-byte."""
-        name = VideoStreamChunk.format_chunk_id(start, end)
-        chunk = VideoStreamChunk.parse_chunk_id(name, _extended())
-        assert chunk.safe_name() == name
-
-    def test_parse_rejects_non_chunk_names(self) -> None:
-        with pytest.raises(ValueError, match="Not a chunk id"):
-            VideoStreamChunk.parse_chunk_id("chunk_01.mkv", _extended())
-
-    def test_parse_carries_frame_count(self) -> None:
-        chunk = VideoStreamChunk.parse_chunk_id(
-            VideoStreamChunk.format_chunk_id(0.0, 10.0), _extended(), frame_count=240,
-        )
-        assert chunk.frame_count == 240
-
-
-# ---------------------------------------------------------------------------
 # Unique-slice dumps + byte-identity (Req 5)
 # ---------------------------------------------------------------------------
 
@@ -587,16 +545,9 @@ class TestChunkTwoNames:
 
     def test_safe_name_is_the_chunk_id_form(self) -> None:
         """The safe form (display with separators substituted) is the chunk id —
-        the on-disk naming is unchanged, and parse() still round-trips it."""
-        from pyqenc.stream_model import VideoStreamChunk
-
+        the on-disk naming is unchanged."""
         chunk = self._chunk()
         assert chunk.safe_name() == "00꞉00꞉00․000-00꞉00꞉01․043"
-        parsed = VideoStreamChunk.parse_chunk_id(chunk.safe_name(), chunk.stream)
-        assert (parsed.start_timestamp, parsed.end_timestamp) == \
-            (chunk.start_timestamp, chunk.end_timestamp)
-
-
 class TestStrategyTwoNames:
     """The uniform pair on Strategy — passthroughs (safe by construction)."""
 

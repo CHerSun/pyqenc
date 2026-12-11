@@ -30,8 +30,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   unconditionally. Spec 2026-12-08 soft-target-funding. `≈` never marks a
   target — it is the glyph of approximately equal (funded pass, negligible
   delta).
-- **voucher** — one passing target's normalized surplus
-  (`surplus / comparison_range`, capped at 1.0) — the unit of funding.
+- **voucher** — one passing hard target's normalized surplus
+  (`surplus / comparison_range`, capped at 1.0) — the unit of funding; a
+  passing soft target yields none.
 - **allowance** — the worst raw miss a soft target may carry and stay
   fundable: `max(1, min(comparison_range, 100 − bar))`.
 - **funded pass** — an attempt or verdict that passes with soft misses paid
@@ -40,8 +41,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   funding decision (min of vouchers vs max of soft shortfalls).
 - **target profile** — a named bundle of quality targets
   (`encoding.target_profiles`; `ultra`/`high`/`medium`/`low` shipped
-  all-hard, each with a `-forgiving` variant marking the two vmaf targets
-  soft; calibrated at h265+slow CRF 14/18/22/26 anchor levels). Selected by
+  all-hard, each with a `~` variant (`high~`) marking the two vmaf targets
+  soft — the same mark as on a single target; calibrated at h265+slow CRF
+  14/18/22/26 anchor levels). Selected by
   name via `--targets <name>` or by default via `default_target_profile`.
   The qualified compound of **profile**: "profile" alone means the encoding
   profile.
@@ -123,6 +125,16 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
 
 ## Chunking
 
+- **chunk** — one window of the source video: a `[start, end)` range on the
+  source timeline (`VideoStreamChunk` — the stream it belongs to plus its two
+  timestamps and frame count). The unit of encoding: the *quality search* runs
+  per chunk and an *attempt* is one encoded chunk. A chunk is a window, not a
+  file — nothing is cut out of the source; its attempts encode the window
+  straight from it. Its **chunk id** is the window spelled as two times
+  (`00꞉00꞉05․756-00꞉00꞉15․182`, shown with `:` and `.` in the display form)
+  and names every attempt and winner file of the chunk. Prose calls a chunk
+  a *scene* — the README's "split into scenes", the config's
+  `min_scene_length`.
 - **content scoring** — the producer of the splitter's input, the per-frame
   **content-score trace**: one decode, PySceneDetect used purely as a scorer
   via its stats manager (its cut logic and threshold play no role).
