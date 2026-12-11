@@ -5,7 +5,7 @@ A comprehensive video processing system that orchestrates extraction, scene-base
 chunking, quality-targeted encoding, audio processing, and final merging of video files.
 """
 
-__version__ = "0.48.0"
+__version__ = "0.49.0"
 
 # Public API exports
 from pyqenc.api import (
