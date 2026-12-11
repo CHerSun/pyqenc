@@ -22,11 +22,14 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   quantize proposals.
 - **quality target** (plural: **targets**) — an acceptance constraint: the
   metric-statistic pair + value. `QualityTarget` (field `identity`), config
-  entries of `encoding.target_profiles`, `--targets`. Bare "target" in
-  encoding context means this.
+  entries of `encoding.target_profiles`, `--targets`. Written
+  `vmaf-min:95`, soft as `vmaf-p10:~96.5` — one spelling for `--targets`,
+  config, logs, and sidecars. Bare "target" in encoding context means this.
 - **soft target** — a quality target marked `~` whose bar may be missed by a
   fundable amount (`QualityTarget.soft`); unmarked targets are hard and gate
-  unconditionally. Spec 2026-12-08 soft-target-funding.
+  unconditionally. Spec 2026-12-08 soft-target-funding. `≈` never marks a
+  target — it is the glyph of approximately equal (funded pass, negligible
+  delta).
 - **voucher** — one passing target's normalized surplus
   (`surplus / comparison_range`, capped at 1.0) — the unit of funding.
 - **allowance** — the worst raw miss a soft target may carry and stay
@@ -66,9 +69,11 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   word applies, it wins: targets, sampling, measurement. The identity
   vocabulary lives in `quality_metrics.py`.
 - **metric-statistic pair** — the identity of one measured value: a metric
-  paired with a statistic (`MetricStatKey`). The single naming authority for
-  its key forms: canonical persistence (`vmaf_median`), CLI/config
-  (`vmaf-min`), display (`VMAF 50%`).
+  paired with a statistic (`MetricStatKey`). Its name is the display name
+  (`vmaf-min`) — the one spelling in logs, yaml, and dict keys. Parsing
+  external input (config, `--targets`, sidecars) is loose: dash or
+  underscore, the `med` alias, any case. Chart labels (`VMAF`, `50%`) are a
+  separate vocabulary for plots and tables.
 - **measured set / targeted set** — the full set of one measurement's pairs
   and values (`MeasuredMetrics`; the re-judging substrate on sidecars) vs.
   the subset narrowed to a pair set (`TargetedMetrics`; the judging and

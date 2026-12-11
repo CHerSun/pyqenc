@@ -25,6 +25,9 @@ Rules for writing code: language, typing, docstrings, naming, constants, logging
 - Every named element owns exactly two method accessors: `display_name()` (the single verbatim generator) and `safe_name()` (the sanitized filesystem form derived from it). No third accessors, no exemptions.
 - **Filesystem work ALWAYS uses `safe_name()`** — building paths, comparing against on-disk names, anything that lands on or is read from disk. Everything else (printing, yaml payloads, dict keys) uses `display_name()`.
 - The owning class is the only place a name is composed — no manual joins of name parts outside the owner; consumers take the composed name from the accessor.
+- **Spelling is strict on output, loose on input.** `display_name()` is the canonical spelling everywhere a name is emitted (logging, yaml, dict keys) — dash-separated tokens (`vmaf-min`), never re-emitted in whatever spelling arrived. Parsing external input (CLI flags, config, sidecars) is tolerant (separator, alias, case) and returns the class.
+- **A named element travels as its class, never as a name string.** A str stands for it only in external input; past that boundary use the class for dict keys, parameters, and in-memory models.
+- Plots and tables may reform names for a condensed layout (chart labels such as `VMAF`, `50%`); logging and yaml never do.
 - **Project vocabulary lives in [`docs/glossary.md`](../docs/glossary.md) and is reused verbatim** in code identifiers, docs, and user-facing text. Introducing a new project term requires explicit approval — the same gate as new package/dependency additions (see `dependencies.md`). The gate covers vocabulary appearing in more than one place or on persisted/user-facing surfaces, not one-off local names.
 
 ## Constants & Magic Values

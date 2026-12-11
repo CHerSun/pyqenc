@@ -178,6 +178,11 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-10-05, post-config-resolution):** the config layer is swept — raw strings survive only as the YAML parse form; resolved state is objects (`EncodingPlan` on `ProbePhaseResult`; doctrine in coding-standards.md). The sweep remains open for the rest of the codebase.
 
+**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load. Found in the same sweep and left open:
+
+- Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.
+- Off-doctrine name accessors: the crop `display()` accessor (`display()` instead of `display_name()` — the user is unsure whether crop is in scope). Chart labels are deliberately not display names: `StatisticType.display`, `MetricInfo.name`.
+
 Old code used `str` directly in many places. Instead of Paths, instead of strategies, profiles, etc. We've moved to objects & classes since then. Single instanciacion where possible. strings instead of objects could be used for serialization/deserialization, but only to directly recover to objects. Legitimate usages for `str` do exist, like messages. But if it masks object usage - this must not happen.
 
 See also 104.

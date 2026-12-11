@@ -403,8 +403,8 @@ row shape, one renderer, identical mechanics (`pyqenc/summary_tables.py`).
 - **`StrategyRow {strategy, size_bytes, metrics}`** — THE row shape persisted
   in both `optimization.yaml` and `merge.yaml`. Metrics are the targeted set
   role over the `MetricStatKey` pair type (the role instance in memory,
-  canonical `vmaf_median` strings on disk — `pyqenc/quality_metrics.py` owns
-  the closed metric/statistic sets, the key forms, the display vocabulary,
+  `vmaf-median` display-name keys on disk — `pyqenc/quality_metrics.py` owns
+  the closed metric/statistic sets, the names, the chart labels,
   and tolerant parsing). Breadth is the
   per-phase caveat: optimization rows keep the full worst-chunk statistics
   (the anchor re-derivation substrate); merge rows keep the rendered basis
@@ -575,8 +575,8 @@ All models are Pydantic.
 | `EncodedChunk` | A winning attempt as a stream, composed with its chunk and strategy; owns both compose-only name families (attempt `<chunk>.q<q>.*`, winner `<chunk>.*`) — the quality value is a sidecar fact, never a payload field |
 | `Chapters` / `AudioOutput` / `MergedVideo` | Artifact payloads: the chapter edition, one (track, chain) audio output, one merged output — `MergedVideo` owns its output-name family incl. the per-strategy fixed-quality suffix |
 | `Strategy` | Encoding strategy (`display_name()`/`safe_name()`/`fingerprint` triple, codec config, resolved ffmpeg args) |
-| `QualityTarget` | Quality constraint: the metric-statistic pair (`identity`) + threshold value |
-| `MetricStatKey` | The metric × statistic identity: canonical `vmaf_median` sidecar form, `vmaf-min` CLI form, `VMAF 50%` display form, tolerant parse — the single naming authority (owned by `pyqenc/quality_metrics.py`) |
+| `QualityTarget` | Quality constraint: the metric-statistic pair (`identity`) + threshold value; `display_name()` is the typed form (`vmaf-min:~94.9`) |
+| `MetricStatKey` | The metric × statistic identity: `display_name()` is the one name (`vmaf-min`), composed from the metric's and statistic's display names; `parse` is its tolerant inverse for external input (owned by `pyqenc/quality_metrics.py`) |
 | `MeasuredMetrics` / `TargetedMetrics` | The map roles: the full measured set and its narrowed subset; narrowing goes through `narrowed_to` / the plan's `targeted()` front |
 | `CodecConfig` | Encoder configuration (quality range, granularity, max_step, label, profiles) |
 | `CropParams` | Crop geometry (top, bottom, left, right pixel offsets) |
@@ -644,3 +644,7 @@ Every named element (stream, chunk, strategy, chain output, merged output) owns 
 - **Everything else uses `display_name()`** — logging, yaml payloads, dict keys, user-facing tables.
 
 The name's owner is also its only composer: nothing outside the owning class may join name parts manually (e.g. `f"{preset}+{profile}"`); consumers take the composed name from the accessor.
+
+The quality hierarchy follows the rule bottom-up — metric → metric-statistic pair → quality target, each composing from the level below (`vmaf` → `vmaf-min` → `vmaf-p10:~96.5`). Its display names are the typed tokens, spelled strictly; `parse` accepts external input loosely. An element whose name never reaches the filesystem owns no `safe_name()` (the pair, the target); the metric does, for its measurement log files. Plot axes and table headers lay the levels out as chart labels (`VMAF`, `50%`) — the one place names are reformed, for a condensed layout.
+
+A named element travels as its class, not as a name string: a str exists only in external input (CLI flags, config, sidecar text) and is parsed at the boundary. Keying a dict or typing a parameter by a name string is a violation.
