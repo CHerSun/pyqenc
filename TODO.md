@@ -178,14 +178,28 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-10-05, post-config-resolution):** the config layer is swept — raw strings survive only as the YAML parse form; resolved state is objects (`EncodingPlan` on `ProbePhaseResult`; doctrine in coding-standards.md). The sweep remains open for the rest of the codebase.
 
-**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load. Found in the same sweep and left open:
+**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
+
+Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.
-- Off-doctrine name accessors: the crop `display()` accessor (`display()` instead of `display_name()` — the user is unsure whether crop is in scope). Chart labels are deliberately not display names: `StatisticType.display`, `MetricInfo.name`.
+- On-disk identity keys mix the two forms: `(chunk.safe_name(), strategy.display_name())` (`encoding.py`).
+- File-name builders take the id as a string: `EncodedChunk.format_attempt_file_name(chunk_id, …)` and its siblings.
+- Consumers holding a file where the object belongs and rebuilding a display form from its name: the measurer's titles and `parse_chunk_id` (§196).
+
+Naming accessors, reviewed 2026-12-11 (analysis only, no code changed):
+
+- Display name: `__str__` is the Python-native form of `display_name()` — f-strings, logging and `print` get the name with nothing to remember at the call, and `__repr__` keeps the fields. `Fingerprint`, `Resolution`, `CropParams`, `ResolvedScale`, `LongPath` and the audio layout already work this way; the named elements use the method (14 definitions, 121 call sites in prod, 118 in tests) — two conventions for one idea.
+- Filesystem name: `safe_name()` stays, and is one value with `__fspath__` — the method returns it as text, the protocol lets the object be joined into a path (`work_dir / "encoded" / strategy / name`; holds with `LongPath`). Sanitizing at each I/O site instead was weighed and set aside: it brings back the per-call-site decisions that Req 15.10 of the 2026-09-25 file-stream-model spec removed, and once the display form is implicit the filesystem form has to stay greppable.
+- Three consumer rules, one expression each: read the identity — `f"{x}"`; join into a path — `path / x`; point the user at the on-disk artifact (a name to copy-paste from a log) — `x.safe_name()`. The doctrine files all logging under the display name today and has no third rule.
+- Verified for the shared members: a plain mixin delivers them on pydantic models, dataclasses and Enums; a class decorator fails `ty` (an injected method is invisible to it); a `Protocol` cannot be the base (metaclass conflict with pydantic and Enums). A bare `Protocol` declaration is not worth the effort (user, 2026-12-11). Open: one plain mixin or written per class.
+- Known costs: padded output needs `str(x)` (a format spec on the object raises); `Stream` keeps its must-implement contract through an abstract `__str__`; the call sites are a mechanical rename, no `safe_name()` site changes.
+- The chunk keeps its `꞉` / `․` id as the single override of "filesystem name = sanitized display name" (user, 2026-12-11) — see §196.
+- Off-doctrine accessor still open: the crop `display()` accessor (`display()` instead of `__str__`; the user is unsure whether crop is in scope). Chart labels are deliberately not names: `StatisticType.display`, `MetricInfo.name`.
 
 Old code used `str` directly in many places. Instead of Paths, instead of strategies, profiles, etc. We've moved to objects & classes since then. Single instanciacion where possible. strings instead of objects could be used for serialization/deserialization, but only to directly recover to objects. Legitimate usages for `str` do exist, like messages. But if it masks object usage - this must not happen.
 
-See also 104.
+See also 104, 196, 122.
 
 ---
 
@@ -1299,7 +1313,46 @@ setup is inert under pytest); suite behavior is order-independent.
 
 ---
 
-## Last known = 195
+## 196. File names are parsed back into identities instead of consumers getting the object — needs thinking
+
+Found 2026-12-11 in the naming review (§89).
+
+The chunk id is made to print time that looks like time
+(`00꞉00꞉05․756-00꞉00꞉15․182`) and stays that way — the one override of
+"filesystem name = sanitized display name". It causes no problem in the
+direct form, object → `safe_name()`. The problem is a consumer going the other
+way, file name → object or display form. Find that direction and remove it.
+
+Where:
+
+- `VideoStreamChunk.parse_chunk_id` and `CHUNK_NAME_PATTERN` have no caller in
+  prod — tests only. Recovery is presence-based everywhere: list the
+  directory, build the expected names, consume the matches, delete the
+  leftovers.
+- The measurer (`utils/visualization.py`) receives a `Path`, not the chunk, and
+  rebuilds a readable title from the stem by hand —
+  `encoded.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")`
+  — for the progress bar and for the plot. No caller passes `bar_title`, so
+  the hand-made reverse is the only source.
+- The quality-plot title in `phases/merge.py` carries the same expression; a
+  no-op there (its stem is the merged output's, which holds no chunk id).
+
+Review:
+
+- Who else derives an identity or a display form from a file name; the list
+  above is the 2026-12-11 state.
+- Whether these consumers can reuse the phase mechanics and receive ready
+  classes (winners) instead of paths — the title then comes from the object,
+  and the parser, the pattern and the hand-made reverses go.
+
+Expected behaviour: names flow one way, object → name; nothing derives an
+identity or a display form from a file name.
+
+See also 89, 104, 122.
+
+---
+
+## Last known = 196
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
