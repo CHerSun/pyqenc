@@ -685,6 +685,31 @@ def targets_as_strings(targets: list[QualityTarget]) -> list[str]:
     )
 
 
+FundingScale = Annotated[float, Field(gt=0.0)]
+"""A soft-target budget multiplier — positive, unbounded above."""
+
+FundingMaximum = Annotated[float, Field(gt=0.0, le=1.0)]
+"""The absolute cap on the normalized funding budget — a normalized value."""
+
+
+class FundingPolicy(BaseModel):
+    """The soft-target funding knobs, config-sourced end to end.
+
+    The only home of the scale and the maximum: the scorer takes them from
+    here, never from code constants, and the config carries no defaults
+    beyond its YAML file.
+
+    Attributes:
+        scale:   Budget multiplier applied to the aggregated vouchers.
+        maximum: Absolute cap on the scaled budget, applied AFTER the scale.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    scale:   FundingScale
+    maximum: FundingMaximum
+
+
 class EncodingPlan(BaseModel):
     """The run's resolved encoding inputs — derived once, consumed everywhere.
 
@@ -705,6 +730,9 @@ class EncodingPlan(BaseModel):
                     opts out: merged-output measurement always; attempt
                     measurement when the fixed run also opted out of
                     optimization).
+        funding:    The soft-target funding policy (scale + maximum),
+                    resolved from ``encoding.funding_scale`` /
+                    ``encoding.funding_max``.
         scale:      The requested output scale (``--scale`` +
                     ``--scale-mode``); ``None`` = no scaling. The pre-probe
                     form — the probe resolves it against the source
@@ -717,6 +745,7 @@ class EncodingPlan(BaseModel):
     targets:    list[QualityTarget]
     optimize:   bool
     measure:    bool
+    funding:    FundingPolicy
     scale:      ScaleSpec | None = None
 
     # Whether the run pins the quality knob — derived once at construction

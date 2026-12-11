@@ -41,6 +41,9 @@ from pyqenc.constants import (
 from pyqenc.models import (
     CodecConfig,
     EncodingPlan,
+    FundingMaximum,
+    FundingPolicy,
+    FundingScale,
     QualityTarget,
     ScaleAlgorithm,
     ScaleMode,
@@ -247,6 +250,11 @@ class EncodingConfig(BaseModel):
                                 output resolution (``--scale``); the target
                                 itself is per-run CLI intent with no config
                                 home.
+        funding_scale:          Soft-target budget multiplier — the aggregated
+                                voucher budget is scaled by this before the
+                                cap.
+        funding_max:            The absolute cap on the (scaled) normalized
+                                funding budget.
     """
 
     model_config = ConfigDict(validate_assignment=True)
@@ -257,6 +265,8 @@ class EncodingConfig(BaseModel):
     concurrency:            _Concurrency
     visual_hash:            bool
     scale_algorithm:        ScaleAlgorithm
+    funding_scale:          FundingScale
+    funding_max:            FundingMaximum
 
     @model_validator(mode="after")
     def _validate_target_profiles(self) -> Self:
@@ -844,6 +854,10 @@ class AppConfig(BaseModel):
         return EncodingPlan(
             strategies=unique, targets=resolved_targets,
             optimize=optimize, measure=measure,
+            funding=FundingPolicy(
+                scale=self.encoding.funding_scale,
+                maximum=self.encoding.funding_max,
+            ),
             scale=scale,
         )
 

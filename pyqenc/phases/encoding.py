@@ -45,6 +45,7 @@ from pyqenc.models import (
     EncodingPlan,
     Fingerprint,
     FingerprintYaml,
+    FundingPolicy,
     PhaseOutcome,
     QualityTarget,
     ResolvedScale,
@@ -1150,6 +1151,7 @@ class ChunkEncoder:
             quality_worse    = strategy.codec.quality_worse,
             quality_targets  = quality_targets,
             granularity      = strategy.codec.quality_granularity,
+            funding          = self._plan.funding,
             quality_max_step = strategy.codec.quality_max_step,
         )
         current_q = strategy.codec.default_quality.quantize(
@@ -1220,7 +1222,7 @@ class ChunkEncoder:
                 worst_key    = worst[0].identity if worst else None,
                 worst_passed = (worst[1] >= 0) if worst else True,
             )
-            verdict = QualitySearch.verdict(all_metrics, quality_targets)
+            verdict = QualitySearch.verdict(all_metrics, quality_targets, self._plan.funding)
             if verdict is QualityVerdict.FUNDED:
                 pass_fail = f"{APPROXIMATE_INDICATOR_SYMBOL} funded"
             elif verdict is QualityVerdict.PASS:
@@ -1459,7 +1461,7 @@ class ChunkEncoder:
             )
             limited_by = worst[0].identity.sidecar_key() if worst is not None else None
             winner_verdict = (
-                QualitySearch.verdict(search.best_metrics, quality_targets)
+                QualitySearch.verdict(search.best_metrics, quality_targets, self._plan.funding)
                 if search.best_metrics is not None else QualityVerdict.MISS
             )
             if winner_verdict is QualityVerdict.FUNDED:
@@ -1807,6 +1809,7 @@ def _scan_winner_sidecars(
     encoded_chunks:  dict[str, list[EncodedChunk]],
     strategy_order:  list[str],
     quality_targets: list[QualityTarget],
+    funding:         FundingPolicy,
 ) -> _WinnerScan:
     """Scan every winner's result sidecar once: limiter tallies + frame counts.
 
@@ -1862,7 +1865,7 @@ def _scan_winner_sidecars(
             if not quality_targets:
                 continue
             metrics = sidecar.metrics
-            verdict = QualitySearch.verdict(metrics, quality_targets)
+            verdict = QualitySearch.verdict(metrics, quality_targets, funding)
             worst   = QualitySearch.find_worst_target(metrics, quality_targets)
             if worst is None:
                 continue
@@ -2017,7 +2020,12 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             kv["Quality:"]    = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in strategies]
-            kv["Targets:"]    = [str(t) for t in plan.targets]
+            hard_targets = [str(t) for t in plan.targets if not t.soft]
+            soft_targets = [str(t) for t in plan.targets if t.soft]
+            if hard_targets:
+                kv["Hard targets:"] = hard_targets
+            if soft_targets:
+                kv["Soft targets:"] = soft_targets
 
         fmt_key_value_table(kv)
 
@@ -2477,6 +2485,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
                 enc_result.encoded_chunks,
                 [s.display_name() for s in strategies],
                 presentation_targets,
+                probe_result.plan.funding,
             )
             if probe_result.plan.measures_attempts
             else None

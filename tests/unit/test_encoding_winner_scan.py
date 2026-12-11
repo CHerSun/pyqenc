@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import yaml
 
 from pyqenc.app_config import load_app_config
-from pyqenc.models import CropParams, PhaseOutcome, QualityTarget, fingerprinter
+from pyqenc.models import CropParams, FundingPolicy, PhaseOutcome, QualityTarget, fingerprinter
 from pyqenc.phase import Artifact, ArtifactState, PhaseRegistry
 from pyqenc.phases.encoding import (
     EncodingPhase,
@@ -53,6 +53,7 @@ _STRATEGY_B = next(
     if s.preset == "slow" and s.profile == "h265"
 )
 _RESOLUTION = "1920x1080"
+FUNDING = FundingPolicy(scale=1.0, maximum=1.0)
 _TARGETS = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0)]
 
 
@@ -218,7 +219,7 @@ class TestScanWinnerSidecars:
         scan = _scan_winner_sidecars(
             tmp_path, encoded,
             [_STRATEGY.display_name(), _STRATEGY_B.display_name()],
-            _TARGETS,
+            _TARGETS, FUNDING,
         )
 
         assert scan.frames_known is True
@@ -234,7 +235,7 @@ class TestScanWinnerSidecars:
             tmp_path, chunk, _STRATEGY, Decimal("18.0"), 0,
         )]}
 
-        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS)
+        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS, FUNDING)
 
         assert scan.frames_known is False
         assert scan.frames == {}
@@ -252,7 +253,7 @@ class TestScanWinnerSidecars:
         sidecar_path.write_text(yaml.safe_dump(data), encoding="utf-8")
         encoded = {_STRATEGY.display_name(): [winner]}
 
-        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS)
+        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS, FUNDING)
 
         assert scan.frames_known is False
         assert scan.frames == {}
@@ -266,7 +267,7 @@ class TestScanWinnerSidecars:
          / EncodedChunk.format_winner_sidecar_name(chunk.safe_name())).unlink()
         encoded = {_STRATEGY.display_name(): [winner]}
 
-        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS)
+        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS, FUNDING)
 
         assert scan.frames_known is False
 
@@ -277,7 +278,7 @@ class TestScanWinnerSidecars:
             tmp_path, chunk, _STRATEGY, Decimal("18.0"), 240,
         )]}
 
-        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], [])
+        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], [], FUNDING)
 
         assert scan.summaries is None
         assert scan.frames_known is True
@@ -290,7 +291,7 @@ class TestScanWinnerSidecars:
             tmp_path, chunk, _STRATEGY, Decimal("18.0"), 240,
         )]}
 
-        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS)
+        scan = _scan_winner_sidecars(tmp_path, encoded, [_STRATEGY.display_name()], _TARGETS, FUNDING)
 
         assert scan.summaries is not None
         [group] = scan.summaries
@@ -351,7 +352,7 @@ class TestScanWinnerSidecars:
 
     def test_empty_winners_is_known_empty(self, tmp_path: Path) -> None:
         """No winners at all → nothing pending, nothing unknown."""
-        scan = _scan_winner_sidecars(tmp_path, {}, [_STRATEGY.display_name()], _TARGETS)
+        scan = _scan_winner_sidecars(tmp_path, {}, [_STRATEGY.display_name()], _TARGETS, FUNDING)
         assert scan.summaries is None
         assert scan.frames_known is True
         assert scan.frame_totals() == {}

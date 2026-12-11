@@ -413,7 +413,12 @@ class MergePhase(Phase[MergePhaseResult]):
             kv["Quality:"] = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in strategies]
-            kv["Targets:"] = [str(t) for t in plan.targets]
+            hard_targets = [str(t) for t in plan.targets if not t.soft]
+            soft_targets = [str(t) for t in plan.targets if t.soft]
+            if hard_targets:
+                kv["Hard targets:"] = hard_targets
+            if soft_targets:
+                kv["Soft targets:"] = soft_targets
 
         fmt_key_value_table(kv)
 
@@ -645,7 +650,9 @@ class MergePhase(Phase[MergePhaseResult]):
         2026-12-08 soft-target-funding). Fixed runs carry no verdict
         reference — ``PASS`` with empty targets is the vacuous truth.
         """
-        return QualitySearch.verdict(metrics, self._verdict_targets())
+        return QualitySearch.verdict(
+            metrics, self._verdict_targets(), self._deps[ProbePhase].plan.funding,
+        )
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
@@ -1390,7 +1397,7 @@ class MergePhase(Phase[MergePhaseResult]):
                 verdict: bool | None = None
                 if plan.measure:
                     verdict = (
-                        QualitySearch.verdict(row.metrics, plan.targets)
+                        QualitySearch.verdict(row.metrics, plan.targets, plan.funding)
                         is not QualityVerdict.MISS
                     )
                 marks[row.strategy] = Mark(verdict=verdict)

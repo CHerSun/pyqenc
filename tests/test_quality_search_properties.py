@@ -12,7 +12,7 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from pyqenc.models import QualityTarget
+from pyqenc.models import FundingPolicy, QualityTarget
 from pyqenc.quality import QualitySearch, QualityVerdict, _score_attempt
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
@@ -21,6 +21,9 @@ from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 # ---------------------------------------------------------------------------
 
 # Metric types available for property tests
+FUNDING = FundingPolicy(scale=1.0, maximum=1.0)
+"""The tests' funding policy - identity values, the config defaults' twin."""
+
 _METRIC_TYPES = [MetricType.VMAF, MetricType.SSIM, MetricType.PSNR]
 
 # Realistic target value ranges per metric (normalized scale)
@@ -148,7 +151,7 @@ class TestScoreAttemptSignContract:
         if not all_pass:
             return
 
-        score = _score_attempt(TargetedMetrics(forced_metrics), targets)
+        score = _score_attempt(TargetedMetrics(forced_metrics), targets, FUNDING)
         assert score > 0.0, f"Expected positive score, got {score}"
 
     @given(st_target_list_with_actuals(min_size=1, max_size=3))
@@ -171,7 +174,7 @@ class TestScoreAttemptSignContract:
             # surplus = 0 ≤ acceptance_delta always
             forced_metrics[key] = target.value
 
-        score = _score_attempt(TargetedMetrics(forced_metrics), targets)
+        score = _score_attempt(TargetedMetrics(forced_metrics), targets, FUNDING)
         assert score == 0.0, f"Expected 0.0 (early acceptance), got {score}"
 
     @given(st_target_list_with_actuals(min_size=1, max_size=3))
@@ -212,7 +215,7 @@ class TestScoreAttemptSignContract:
                 # Pass at exactly target value
                 forced_metrics[key] = target.value
 
-        score = _score_attempt(TargetedMetrics(forced_metrics), targets)
+        score = _score_attempt(TargetedMetrics(forced_metrics), targets, FUNDING)
         assert score < 0.0, f"Expected negative score, got {score}"
 
     @given(st_target_list_with_actuals(min_size=1, max_size=3))
@@ -232,7 +235,7 @@ class TestScoreAttemptSignContract:
         incomplete = TargetedMetrics({k: v for k, v in metrics.items() if k != first_key})
 
         with pytest.raises(ValueError):
-            _score_attempt(incomplete, targets)
+            _score_attempt(incomplete, targets, FUNDING)
 
     @given(st_target_list_with_actuals(min_size=1, max_size=3))
     @settings(max_examples=200)
@@ -266,7 +269,7 @@ class TestScoreAttemptSignContract:
             elif deficit > info.acceptance_delta:
                 early_accept = False
 
-        score = _score_attempt(metrics, targets)
+        score = _score_attempt(metrics, targets, FUNDING)
 
         if not all_pass:
             assert score < 0.0, f"Expected negative (fail), got {score}"
@@ -389,6 +392,7 @@ def _run(case: _Case) -> tuple[list[int], list[Decimal | None], QualitySearch]:
         quality_worse    = case.quality_at(case.steps),
         quality_targets  = _targets(),
         granularity      = case.step,
+        funding          = FUNDING,
         quality_max_step = None if case.max_steps is None else Decimal(case.max_steps) * case.step,
     )
     depths:   list[int]              = []
@@ -566,7 +570,7 @@ class TestFundingVerdictProperties:
     )
     def test_hard_miss_is_never_funded(self, ssim, vmin):
         """While the hard target is below its bar, no voucher amount passes."""
-        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS) is QualityVerdict.MISS
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, FUNDING) is QualityVerdict.MISS
 
     @given(
         ssim=st.floats(min_value=98.5, max_value=100.0),
@@ -574,7 +578,7 @@ class TestFundingVerdictProperties:
     )
     def test_beyond_allowance_miss_is_never_funded(self, ssim, vmin):
         """A soft miss deeper than the allowance (7.3 points here) stays a failure."""
-        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS) is QualityVerdict.MISS
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, FUNDING) is QualityVerdict.MISS
 
     @given(
         ssim_a=st.floats(min_value=90.0, max_value=100.0),
@@ -585,6 +589,6 @@ class TestFundingVerdictProperties:
     def test_verdict_is_monotone_in_every_metric(self, ssim_a, vmin_a, ssim_b, vmin_b):
         """Improving any metric never flips a pass to a fail."""
         assume(ssim_a <= ssim_b and vmin_a <= vmin_b)
-        weaker = QualitySearch.verdict(self._metrics(ssim_a, vmin_a), self.TARGETS)
-        stronger = QualitySearch.verdict(self._metrics(ssim_b, vmin_b), self.TARGETS)
+        weaker = QualitySearch.verdict(self._metrics(ssim_a, vmin_a), self.TARGETS, FUNDING)
+        stronger = QualitySearch.verdict(self._metrics(ssim_b, vmin_b), self.TARGETS, FUNDING)
         assert (weaker is QualityVerdict.MISS) or (stronger is not QualityVerdict.MISS)

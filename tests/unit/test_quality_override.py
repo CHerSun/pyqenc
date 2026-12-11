@@ -489,3 +489,46 @@ class TestAudioPassNeverResolves:
         audio_args = argparse.Namespace(include=None, exclude=None)
         config = _build_config_only(monkeypatch, audio_args)
         assert isinstance(config, AppConfig)
+
+# ---------------------------------------------------------------------------
+# Funding knobs (encoding.funding_scale / encoding.funding_max)
+# ---------------------------------------------------------------------------
+
+class TestFundingConfig:
+    """The funding knobs: config-required, bounded, and the plan's only source."""
+
+    def test_keys_are_required(self) -> None:
+        """No code default exists — a config without the keys fails to load."""
+        for key in ("funding_scale", "funding_max"):
+            config_dict = _DEFAULT_CONFIG.model_dump()
+            del config_dict["encoding"][key]
+            with pytest.raises(ValidationError):
+                AppConfig.model_validate(config_dict)
+
+    def test_scale_must_be_positive(self) -> None:
+        """A zero or negative multiplier is a broken policy, rejected at load."""
+        for bad in (0.0, -0.5):
+            config_dict = _DEFAULT_CONFIG.model_dump()
+            config_dict["encoding"]["funding_scale"] = bad
+            with pytest.raises(ValidationError):
+                AppConfig.model_validate(config_dict)
+
+    def test_max_is_a_normalized_cap(self) -> None:
+        """funding_max lives on the normalized scale: within (0, 1.0]."""
+        for bad in (0.0, 1.5):
+            config_dict = _DEFAULT_CONFIG.model_dump()
+            config_dict["encoding"]["funding_max"] = bad
+            with pytest.raises(ValidationError):
+                AppConfig.model_validate(config_dict)
+
+    def test_plan_carries_the_config_values(self) -> None:
+        """The plan's funding is the config's, verbatim — no other source."""
+        from pyqenc.models import FundingPolicy
+
+        config_dict = _DEFAULT_CONFIG.model_dump()
+        config_dict["encoding"]["funding_scale"] = 0.5
+        config_dict["encoding"]["funding_max"] = 0.8
+        plan = AppConfig.model_validate(config_dict).build_encoding_plan(
+            optimize=True, measure=True,
+        )
+        assert plan.funding == FundingPolicy(scale=0.5, maximum=0.8)

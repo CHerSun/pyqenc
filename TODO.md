@@ -1265,7 +1265,36 @@ Expected behaviour — layout: the default layout for the channel count, the one
 
 ---
 
-## Last known = 194
+## 195. (low) `test_measure_api` leaves CLI logging configured for every later test
+
+Found 2026-12-10 while bisecting an order-dependent failure of
+`test_merge_mkvmerge.py::TestMeasureOptOut` / `TestUnifiedMergeSummary` (pass
+standalone, fail in the full suite).
+
+Where and why:
+
+- `TestMeasureCliFlag::test_no_measure_flag_reaches_the_api` calls the real
+  `pyqenc.cli.main()`, whose logging setup raises the `pyqenc` logger tree to
+  INFO and is never restored.
+- Every later test's `caplog` then receives INFO records from all `pyqenc`
+  loggers, not just the logger named in `caplog.at_level` — assertions about
+  record presence become order-dependent across the whole suite.
+
+Consequence, measured:
+
+- `pytest tests/unit/test_measure_api.py
+  "tests/unit/test_merge_mkvmerge.py::TestMeasureOptOut::test_search_opt_out_renders_no_verdict"`
+  fails only in that order; each file alone passes. The `Hard targets:` kv
+  lines (logged by `pyqenc.utils.log_format`, below the merge logger) reach
+  caplog only after the leak and shift `_summary_block`'s `"targets:"`
+  substring anchor.
+
+Expected behaviour: the CLI test restores logging state (or the CLI entry's
+setup is inert under pytest); suite behavior is order-independent.
+
+---
+
+## Last known = 195
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
