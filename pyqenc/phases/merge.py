@@ -650,7 +650,9 @@ class MergePhase(Phase[MergePhaseResult]):
         2026-12-08 soft-target-funding). Fixed runs carry no verdict
         reference — ``PASS`` with empty targets is the vacuous truth.
         """
-        return QualitySearch.verdict(metrics, self._verdict_targets())
+        return QualitySearch.verdict(
+            metrics, self._verdict_targets(), self._deps[ProbePhase].plan.funding,
+        )
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
@@ -1395,7 +1397,7 @@ class MergePhase(Phase[MergePhaseResult]):
                 verdict: bool | None = None
                 if plan.measure:
                     verdict = (
-                        QualitySearch.verdict(row.metrics, plan.targets)
+                        QualitySearch.verdict(row.metrics, plan.targets, plan.funding)
                         is not QualityVerdict.MISS
                     )
                 marks[row.strategy] = Mark(verdict=verdict)

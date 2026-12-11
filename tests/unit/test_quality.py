@@ -10,7 +10,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
-from pyqenc.models import CodecConfig, QualityTarget
+from pyqenc.models import CodecConfig, FundingPolicy, QualityTarget
 from pyqenc.quality import QualitySearch, QualityVerdict, _score_attempt, effective_sampling
 from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
@@ -27,6 +27,10 @@ _WORSE    = Decimal("30")
 _GRAN     = Decimal("0.5")
 _START    = Decimal("18.0")
 _MAX_ATTEMPTS = 60           # above the 49 grid points of the range: a search that never ends fails here
+
+FUNDING = FundingPolicy(scale=1.0, maximum=1.0)
+"""The tests' funding policy — identity values, the config defaults' twin.
+"""
 
 
 def _target(key: str, value: float) -> QualityTarget:
@@ -45,6 +49,7 @@ def _search(
         quality_worse    = worse,
         quality_targets  = list(targets),
         granularity      = _GRAN,
+        funding          = FUNDING,
         quality_max_step = max_step,
     )
 
@@ -209,6 +214,7 @@ class TestQualitySearch:
             quality_worse    = worse,
             quality_targets  = [_target(_VMAF_MIN, 95.0)],
             granularity      = gran,
+            funding          = FUNDING,
             quality_max_step = None,
         )
 
@@ -337,6 +343,7 @@ class TestQualitySearch:
                     quality_worse    = _WORSE,
                     quality_targets  = [_target(_VMAF_MIN, 95.0)],
                     granularity      = granularity,
+                    funding          = FUNDING,
                     quality_max_step = None,
                 )
 
@@ -442,7 +449,7 @@ class TestCodecConfigQualityLogPadding:
 
 
 class TestScoreAttempt:
-    """Unit tests for _score_attempt().
+    """Unit tests for _score_attempt(, FUNDING).
 
     Validates: Requirements 1.3
     """
@@ -469,14 +476,14 @@ class TestScoreAttempt:
         delta  = MetricType.VMAF.info.acceptance_delta
         # surplus = delta * 0.5 — clearly within, avoids float boundary issues
         metrics = _tm(vmaf_min=95.0 + delta * 0.5)
-        assert _score_attempt(metrics, [target]) == 0.0
+        assert _score_attempt(metrics, [target], FUNDING) == 0.0
 
     def test_early_acceptance_surplus_below_delta(self):
         """Surplus well below acceptance_delta → 0.0."""
         target = self._vmaf_target(95.0)
         delta  = MetricType.VMAF.info.acceptance_delta
         metrics = _tm(vmaf_min=95.0 + delta * 0.1)
-        assert _score_attempt(metrics, [target]) == 0.0
+        assert _score_attempt(metrics, [target], FUNDING) == 0.0
 
     def test_early_acceptance_multiple_targets_all_within_delta(self):
         """Multiple targets all within acceptance_delta → 0.0."""
@@ -490,7 +497,7 @@ class TestScoreAttempt:
             vmaf_min    = 95.0 + vmaf_delta * 0.5,
             psnr_median = 45.0 + psnr_delta * 0.5,
         )
-        assert _score_attempt(metrics, targets) == 0.0
+        assert _score_attempt(metrics, targets, FUNDING) == 0.0
 
     # ------------------------------------------------------------------
     # Pass (returns positive)
@@ -500,7 +507,7 @@ class TestScoreAttempt:
         """All targets pass with surplus > acceptance_delta → positive score."""
         target  = self._vmaf_target(80.0)
         metrics = _tm(vmaf_min=95.0)   # surplus = 15, well above delta
-        score   = _score_attempt(metrics, [target])
+        score   = _score_attempt(metrics, [target], FUNDING)
         assert score > 0.0
 
     def test_pass_score_sums_all_targets(self):
@@ -513,7 +520,7 @@ class TestScoreAttempt:
             vmaf_min    = 95.0,   # surplus = 15
             psnr_median = 50.0,   # surplus = 10
         )
-        score = _score_attempt(metrics, targets)
+        score = _score_attempt(metrics, targets, FUNDING)
         vmaf_info = MetricType.VMAF.info
         psnr_info = MetricType.PSNR.info
         expected  = (15.0 / vmaf_info.comparison_range) + (10.0 / psnr_info.comparison_range)
@@ -536,7 +543,7 @@ class TestScoreAttempt:
             vmaf_min    = 95.0,                     # large surplus > delta — not the binding constraint
             psnr_median = 44.9 + psnr_delta * 0.5,  # tiny surplus ≤ delta — least proficit
         )
-        score = _score_attempt(metrics, targets)
+        score = _score_attempt(metrics, targets, FUNDING)
         assert score == 0.0  # early acceptance: least-proficit metric is within its delta
 
     # ------------------------------------------------------------------
@@ -547,7 +554,7 @@ class TestScoreAttempt:
         """Any target not met → negative score."""
         target  = self._vmaf_target(95.0)
         metrics = _tm(vmaf_min=90.0)   # deficit = -5
-        score   = _score_attempt(metrics, [target])
+        score   = _score_attempt(metrics, [target], FUNDING)
         assert score < 0.0
 
     def test_fail_score_sums_only_failing_targets(self):
@@ -560,7 +567,7 @@ class TestScoreAttempt:
             vmaf_min    = 90.0,   # fails: deficit = -5
             psnr_median = 50.0,   # passes: surplus = 5 (should NOT contribute)
         )
-        score     = _score_attempt(metrics, targets)
+        score     = _score_attempt(metrics, targets, FUNDING)
         vmaf_info = MetricType.VMAF.info
         expected  = -5.0 / vmaf_info.comparison_range   # only vmaf contributes
         assert abs(score - expected) < 1e-9
@@ -576,7 +583,7 @@ class TestScoreAttempt:
             vmaf_min    = 90.0,   # deficit = -5
             psnr_median = 40.0,   # deficit = -5
         )
-        score     = _score_attempt(metrics, targets)
+        score     = _score_attempt(metrics, targets, FUNDING)
         vmaf_info = MetricType.VMAF.info
         psnr_info = MetricType.PSNR.info
         expected  = (-5.0 / vmaf_info.comparison_range) + (-5.0 / psnr_info.comparison_range)
@@ -592,7 +599,7 @@ class TestScoreAttempt:
         target  = self._vmaf_target(95.0)
         metrics = _tm(psnr_min=50.0)   # wrong key
         with pytest.raises(ValueError, match="vmaf_min"):
-            _score_attempt(metrics, [target])
+            _score_attempt(metrics, [target], FUNDING)
 
     def test_missing_one_of_multiple_keys_raises(self):
         """Missing any one key among multiple targets raises ValueError."""
@@ -602,11 +609,11 @@ class TestScoreAttempt:
         ]
         metrics = _tm(vmaf_min=96.0)   # psnr_median missing
         with pytest.raises(ValueError, match="psnr_median"):
-            _score_attempt(metrics, targets)
+            _score_attempt(metrics, targets, FUNDING)
 
     def test_empty_targets_returns_zero(self):
         """No targets → all pass trivially → early acceptance → 0.0."""
-        assert _score_attempt(_tm(), []) == 0.0
+        assert _score_attempt(_tm(), [], FUNDING) == 0.0
 
     # ------------------------------------------------------------------
     # Inf handling
@@ -618,7 +625,7 @@ class TestScoreAttempt:
         # inf would be a bug upstream, but _score_attempt should not crash —
         # it just computes deficit(inf, 45.0) = inf - 45.0 = inf → positive score
         metrics = _tm(psnr_min=float("inf"))
-        score   = _score_attempt(metrics, [target])
+        score   = _score_attempt(metrics, [target], FUNDING)
         # inf - 45.0 = inf → surplus is inf → positive score
         assert score > 0.0
 
@@ -877,25 +884,25 @@ class TestScoreAttemptFunding:
 
     def test_funded_soft_miss_returns_positive(self):
         """ssim surplus 1.0 (voucher 0.2) funds a 1.4-point vmaf-min miss (cost 0.0875)."""
-        score = _score_attempt(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS)
+        score = _score_attempt(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS, FUNDING)
         assert score > 0.0
 
     def test_soft_miss_within_acceptance_delta_returns_zero(self):
         """A noise-scale (0.1 <= vmaf delta 0.15) funded miss is early-accepted."""
-        score = _score_attempt(_tm(vmaf_min=92.6, ssim_median=99.5), self.TARGETS)
+        score = _score_attempt(_tm(vmaf_min=92.6, ssim_median=99.5), self.TARGETS, FUNDING)
         assert score == 0.0
 
     def test_beyond_allowance_soft_miss_returns_negative(self):
         """A miss deeper than the allowance (7.3 for vmaf-min at 92.7) is structural."""
-        assert _score_attempt(_tm(vmaf_min=84.7, ssim_median=99.5), self.TARGETS) < 0.0
+        assert _score_attempt(_tm(vmaf_min=84.7, ssim_median=99.5), self.TARGETS, FUNDING) < 0.0
 
     def test_hard_miss_returns_negative_despite_rich_vouchers(self):
         """No budget applies while any hard target misses (Req 5)."""
-        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.0), self.TARGETS) < 0.0
+        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.0), self.TARGETS, FUNDING) < 0.0
 
     def test_unfunded_soft_miss_returns_negative(self):
         """A thin voucher (ssim 98.6 -> 0.02) cannot cover the 0.0875 cost."""
-        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS) < 0.0
+        assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS, FUNDING) < 0.0
 
     def test_search_elects_funded_attempt_as_met(self):
         """A funded attempt elects a winner reporting targets met (public walk)."""
@@ -904,6 +911,7 @@ class TestScoreAttemptFunding:
             quality_worse=Decimal("30.0"),
             quality_targets=self.TARGETS,
             granularity=Decimal("0.5"),
+            funding=FUNDING,
         )
         search.record(Decimal("18.0"), _tm(vmaf_min=91.3, ssim_median=99.5))
         assert search.best_targets_met is True
@@ -911,7 +919,7 @@ class TestScoreAttemptFunding:
     def test_missing_key_raises(self):
         """Funding does not relax the full-key contract."""
         with pytest.raises(ValueError, match="vmaf_min"):
-            _score_attempt(_tm(ssim_median=99.5), self.TARGETS)
+            _score_attempt(_tm(ssim_median=99.5), self.TARGETS, FUNDING)
 
 
 class TestVerdictTaxonomy:
@@ -931,31 +939,65 @@ class TestVerdictTaxonomy:
     def test_strict_pass_is_pass(self):
         """Every target met strictly reports PASS — no funded misses."""
         assert (
-            QualitySearch.verdict(_tm(vmaf_min=95.0, ssim_median=99.5), self.TARGETS)
+            QualitySearch.verdict(_tm(vmaf_min=95.0, ssim_median=99.5), self.TARGETS, FUNDING)
             is QualityVerdict.PASS
         )
 
     def test_funded_soft_miss_is_funded(self):
         """An in-allowance soft miss covered by vouchers reports FUNDED."""
         assert (
-            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS)
+            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS, FUNDING)
             is QualityVerdict.FUNDED
         )
 
     def test_unfunded_soft_miss_is_miss(self):
         """A miss the voucher budget cannot cover reports MISS."""
         assert (
-            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS)
+            QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS, FUNDING)
             is QualityVerdict.MISS
         )
 
     def test_missing_metric_key_is_miss(self):
         """The public verdict never raises on absent keys — it fails."""
         assert (
-            QualitySearch.verdict(_tm(ssim_median=99.5), self.TARGETS)
+            QualitySearch.verdict(_tm(ssim_median=99.5), self.TARGETS, FUNDING)
             is QualityVerdict.MISS
         )
 
     def test_no_targets_vacuously_pass(self):
         """The unmeasured/no-bar domain carries the vacuous PASS."""
-        assert QualitySearch.verdict(_tm(), []) is QualityVerdict.PASS
+        assert QualitySearch.verdict(_tm(), [], FUNDING) is QualityVerdict.PASS
+
+class TestFundingPolicyOrder:
+    """The policy's arithmetic: scale first, maximum after (the absolute cap)."""
+
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=40.0),
+        QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0, soft=True),
+    ]
+    METRICS: ClassVar[TargetedMetrics] = _tm(psnr_min=44.0, vmaf_min=92.6)
+    # Voucher: psnr-min +4/20 = 0.200 (the min — the only passing target).
+    # Cost:    vmaf-min -2.4/16 = 0.150 (within its 5-point allowance).
+
+    def _score(self, scale: float, maximum: float) -> float:
+        return _score_attempt(
+            self.METRICS, self.TARGETS, FundingPolicy(scale=scale, maximum=maximum)
+        )
+
+    def test_identity_policy_funds_the_miss(self) -> None:
+        """Scale 1.0, max 1.0: budget 0.200 >= cost 0.150 -> positive."""
+        assert self._score(1.0, 1.0) > 0.0
+
+    def test_scale_shrinks_the_budget(self) -> None:
+        """Scale 0.5 halves the aggregation: budget 0.100 < cost -> negative."""
+        assert self._score(0.5, 1.0) < 0.0
+
+    def test_maximum_caps_regardless_of_scale(self) -> None:
+        """A rich scaled budget still cannot exceed the absolute cap: 0.2 * 2
+        = 0.4 clamps to 0.05 < cost -> negative."""
+        assert self._score(2.0, 0.05) < 0.0
+
+    def test_maximum_applies_after_scale(self) -> None:
+        """Cap 0.25 over a scaled 0.4 keeps 0.25 >= cost -> positive; the
+        pre-scale aggregation (0.200) would have failed the same cost."""
+        assert self._score(2.0, 0.25) > 0.0

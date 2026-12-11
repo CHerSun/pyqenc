@@ -117,7 +117,9 @@ next to its CRF 16–20 siblings.
 A soft miss passes when two normalized numbers agree: its **cost**
 (`shortfall / comparison_range`, the worst soft miss) fits the **budget** —
 the smallest of the passing targets' surplus contributions, each capped at one
-comparison range, the total at 1.0. Two guards bound the mechanism: a miss
+comparison range, then scaled by `encoding.funding_scale` and capped at
+`encoding.funding_max` (the scale applies first; the maximum is the absolute
+cap on the normalized budget). Two guards bound the mechanism: a miss
 deeper than the **allowance** (`max(1, min(comparison_range, 100 − bar))`
 raw points) is structural and never fundable, and no budget exists while any
 hard target fails. Funded attempts and winners are visible as `≈` states (a

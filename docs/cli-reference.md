@@ -190,7 +190,8 @@ passes when its normalized shortfall (`shortfall / comparison_range`) stays
 within its allowance — `max(1, min(comparison_range, 100 − bar))` raw points —
 and does not exceed the funding budget aggregated from the passing targets'
 surpluses (min of per-target contributions, each capped at one
-`comparison_range`, the total capped at 1.0). Funded attempts and winners log
+`comparison_range`, scaled by `encoding.funding_scale`, then capped at
+`encoding.funding_max`). Funded attempts and winners log
 with the `≈` glyph and appear as a `fund ≈` state in the winning-limiter
 distribution; unfunded and beyond-allowance misses behave as ordinary misses.
 See [quality-targeting.md](quality-targeting.md) for the reasoning.

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import ClassVar, NamedTuple
 
 from pyqenc.constants import MIN_READINGS_AFTER_SKIP
-from pyqenc.models import CropParams, QualityTarget, join_filter_chain
+from pyqenc.models import CropParams, FundingPolicy, QualityTarget, join_filter_chain
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MetricMap,
@@ -284,12 +284,13 @@ class QualityMeasurement:
 # Scoring helpers
 # ---------------------------------------------------------------------------
 
-# Soft-target funding policy (spec 2026-12-08 soft-target-funding, Req 8) —
-# developer-adjustable experiment knobs, deliberately NOT user config.
+# Soft-target funding policy (spec 2026-12-08 soft-target-funding; scale and
+# maximum moved to config 2026-12-11) — the aggregation kinds remain
+# developer-adjustable constants; the numeric knobs live in
+# ``encoding.funding_scale`` / ``encoding.funding_max`` and arrive here only
+# via the plan's :class:`~pyqenc.models.FundingPolicy`.
 _FUNDING_BUDGET = "min"    # vouchers -> budget: mean | min | max | metricmax | sum
 _FUNDING_COST   = "max"    # soft shortfalls -> cost: max | sum
-_FUNDING_SCALE  = 1.0      # budget multiplier
-_FUNDING_CAP    = 1.0      # total budget ceiling, normalized
 # Sign carrier for a funded attempt whose net margin rounds to exactly zero.
 _MIN_PASS_SCORE = 1e-9
 
@@ -306,8 +307,13 @@ def _miss_allowance(target: QualityTarget) -> float:
     return max(1.0, min(info.comparison_range, 100.0 - target.value))
 
 
-def _funding_budget(vouchers: dict[str, float]) -> float:
-    """Aggregate capped per-target vouchers into the funding budget."""
+def _funding_budget(vouchers: dict[str, float], funding: FundingPolicy) -> float:
+    """Aggregate capped per-target vouchers into the funding budget.
+
+    The scale multiplies the aggregation first; the maximum caps the scaled
+    value — the cap is the absolute bound on the normalized budget, never a
+    value the scale can lift.
+    """
     if not vouchers:
         return 0.0
     if _FUNDING_BUDGET == "metricmax":
@@ -328,7 +334,7 @@ def _funding_budget(vouchers: dict[str, float]) -> float:
             aggregated = sum(values)
         else:
             raise ValueError(f"Unknown _FUNDING_BUDGET kind: {_FUNDING_BUDGET}")
-    return min(aggregated, _FUNDING_CAP) * _FUNDING_SCALE
+    return min(aggregated * funding.scale, funding.maximum)
 
 
 def _funding_cost(costs: list[float]) -> float:
@@ -355,6 +361,7 @@ class _Judgement(NamedTuple):
 def _judge_attempt(
     metrics:         TargetedMetrics,
     quality_targets: list[QualityTarget],
+    funding:         FundingPolicy,
 ) -> _Judgement:
     """Judge one attempt in a single pass: the score and the funded misses.
 
@@ -365,6 +372,7 @@ def _judge_attempt(
     Args:
         metrics:         The targeted metric subset, already normalized.
         quality_targets: Quality targets to evaluate against.
+        funding:         The run's funding policy (scale + maximum).
 
     Returns:
         The judgement.
@@ -417,7 +425,7 @@ def _judge_attempt(
     if any_fail:
         return _Judgement(fail_score, funded)
 
-    if _funding_cost(costs) > _funding_budget(vouchers):
+    if _funding_cost(costs) > _funding_budget(vouchers, funding):
         return _Judgement(-sum(costs), funded)
 
     # Early acceptance: the tightest target is within its acceptance_delta of
@@ -433,6 +441,7 @@ def _judge_attempt(
 def _score_attempt(
     metrics:         TargetedMetrics,
     quality_targets: list[QualityTarget],
+    funding:         FundingPolicy,
 ) -> float:
     """Compute a signed composite score for an encoding attempt.
 
@@ -448,8 +457,9 @@ def _score_attempt(
     - Positive: the attempt passes — hard targets all met and every soft
       miss funded (spec 2026-12-08 soft-target-funding): two normalized
       numbers decide, ``cost = max(shortfall / comparison_range)`` over
-      in-allowance soft misses against ``budget = mean over passing targets
-      of min(surplus / comparison_range, 1.0)``, capped at 1.0.  Value is
+      in-allowance soft misses against ``budget = min over passing targets
+      of min(surplus / comparison_range, 1.0)``, scaled by the policy's
+      scale and capped at its maximum.  Value is
       ``sum(surplus / comparison_range) - sum(shortfall / comparison_range)``.
     - Negative: at least one target fails — a hard miss, a soft miss beyond
       its allowance, or a soft miss whose cost exceeds the budget.
@@ -461,6 +471,7 @@ def _score_attempt(
     Args:
         metrics:         The targeted metric subset, already normalized.
         quality_targets: Quality targets to evaluate against.
+        funding:         The run's funding policy (scale + maximum).
 
     Returns:
         Signed float score.
@@ -468,7 +479,7 @@ def _score_attempt(
     Raises:
         ValueError: If any target identity is absent from *metrics*.
     """
-    return _judge_attempt(metrics, quality_targets).score
+    return _judge_attempt(metrics, quality_targets, funding).score
 
 
 # ---------------------------------------------------------------------------
@@ -538,6 +549,7 @@ class QualitySearch:
         quality_worse:    Worse-quality boundary (codec range end, e.g. CRF 51).
         quality_targets:  Quality targets to meet.
         granularity:      Minimum step size as a ``Decimal``.  Must be > 0.
+        funding:          The run's funding policy (scale + maximum).
         quality_max_step: Optional maximum absolute step size per ``record()`` call.
 
     Raises:
@@ -565,11 +577,13 @@ class QualitySearch:
         quality_worse:    Decimal,
         quality_targets:  list[QualityTarget],
         granularity:      Decimal,
+        funding:          FundingPolicy,
         quality_max_step: Decimal | None = None,
     ) -> None:
         if granularity <= 0:
             raise ValueError(f"granularity must be > 0, got {granularity}")
 
+        self._funding:           FundingPolicy        = funding
         self._targets:           list[QualityTarget] = list(quality_targets)
         self._granularity:       Decimal             = granularity
         self._lower_endpoint:    Decimal             = min(quality_better, quality_worse)
@@ -628,7 +642,7 @@ class QualitySearch:
         )
         assert depth not in self._attempts_by_depth, f"quality {quality} was already recorded"
         try:
-            score = _score_attempt(metrics, self._targets)
+            score = _score_attempt(metrics, self._targets, self._funding)
         except ValueError as error:
             raise ValueError(f"QualitySearch: quality {quality}: {error}") from error
 
@@ -716,6 +730,7 @@ class QualitySearch:
     def verdict(
         metrics:         MetricMap,
         quality_targets: list[QualityTarget],
+        funding:         FundingPolicy,
     ) -> QualityVerdict:
         """The verdict taxonomy's single point of truth.
 
@@ -728,6 +743,7 @@ class QualitySearch:
         Args:
             metrics:         The full measured set.
             quality_targets: The targets to judge against.
+            funding:         The run's funding policy (scale + maximum).
 
         Returns:
             The verdict — ``PASS``, ``FUNDED``, or ``MISS``.
@@ -735,34 +751,10 @@ class QualitySearch:
         if any(metrics.get(target.identity) is None for target in quality_targets):
             return QualityVerdict.MISS
         narrowed = metrics.narrowed_to(t.identity for t in quality_targets)
-        judgement = _judge_attempt(narrowed, quality_targets)
+        judgement = _judge_attempt(narrowed, quality_targets, funding)
         if judgement.score < 0.0:
             return QualityVerdict.MISS
         return QualityVerdict.FUNDED if judgement.funded_misses else QualityVerdict.PASS
-
-    @staticmethod
-    def funded_soft_misses(
-        metrics:         MetricMap,
-        quality_targets: list[QualityTarget],
-    ) -> list[tuple[QualityTarget, float]]:
-        """Soft targets whose measured value misses the bar within the allowance.
-
-        Presentation input: on a passing verdict these are the funded misses
-        (the deficit numbers shown beside the funding glyph). Targets missing
-        beyond the allowance are absent — those are failures, not funding.
-
-        Args:
-            metrics:         The full measured set.
-            quality_targets: The targets to inspect.
-
-        Returns:
-            ``(target, raw shortfall)`` pairs, soft in-allowance misses only.
-        """
-        present = [t for t in quality_targets if metrics.get(t.identity) is not None]
-        if not present:
-            return []
-        narrowed = metrics.narrowed_to(t.identity for t in present)
-        return _judge_attempt(narrowed, present).funded_misses
 
     # ------------------------------------------------------------------
     # Point selection
