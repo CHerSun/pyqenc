@@ -37,7 +37,7 @@ encoding:
     # (worst-frame floor); vmaf carries min + p10 only (a derived vmaf-median
     # always sits below its p10 bar and could never bind).
     # DEFAULT setup includes both med, p10 and min. med is the main target, p10 is a stable floor, while min is a potentially unstable floor.
-    # DEFAULT setup is all-hard; the *-forgiving variants mark the two vmaf targets soft
+    # DEFAULT setup is all-hard; the *~ variants mark the two vmaf targets soft
     # (fundable if other metrics' surplus allows) - to avoid significant skew, like on dark
     # or blurry scenes, where vmaf deeps too low.
     ultra:               # ≈ CRF 13-14
@@ -52,7 +52,7 @@ encoding:
       - "vif-med:95.7"
       - "vif-p10:94.5"
       - "vif-min:92.4"
-    ultra-forgiving:     # ≈ CRF 13-14 with vmaf as soft targets
+    ultra~:              # ≈ CRF 13-14 with vmaf as soft targets
       - "vmaf-p10:~96.5"
       - "vmaf-min:~94.9"
       - "psnr-med:48.6"
@@ -76,7 +76,7 @@ encoding:
       - "vif-med:93.5"
       - "vif-p10:91.6"
       - "vif-min:88.5"
-    high-forgiving:      # ≈ CRF 17-18 with vmaf as soft targets
+    high~:               # ≈ CRF 17-18 with vmaf as soft targets
       - "vmaf-p10:~95.3"
       - "vmaf-min:~92.7"
       - "psnr-med:46.4"
@@ -100,7 +100,7 @@ encoding:
       - "vif-med:90.9"
       - "vif-p10:88.6"
       - "vif-min:84.5"
-    medium-forgiving:    # ≈ CRF 21-22 with vmaf as soft targets
+    medium~:             # ≈ CRF 21-22 with vmaf as soft targets
       - "vmaf-p10:~93.8"
       - "vmaf-min:~90.2"
       - "psnr-med:44.4"
@@ -124,7 +124,7 @@ encoding:
       - "vif-med:88.4"
       - "vif-p10:85.9"
       - "vif-min:81.8"
-    low-forgiving:       # ≈ CRF 25-26 with vmaf as soft targets
+    low~:                # ≈ CRF 25-26 with vmaf as soft targets
       - "vmaf-p10:~91.6"
       - "vmaf-min:~87.6"
       - "psnr-med:42.2"

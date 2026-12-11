@@ -176,7 +176,7 @@ Config search order (first found wins):
 
 ## Quality Target Format
 
-**Format:** a target profile name (`high`) or `metric-statistic:value[,...]`
+**Format:** a target profile name (`high`, or its soft variant `high~`) or `metric-statistic:value[,...]`
 
 `--targets` accepts either form; raw pairs parse first, and a value that is
 neither valid pairs nor a profile name fails listing the available profiles.

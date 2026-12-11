@@ -85,7 +85,7 @@ For VMAF specifically, prefer `p10` over `min`/`p05` due to the first-frame bias
 
 ## Target profiles
 
-Quality targets ship as named bundles — **target profiles** (`ultra` / `high` / `medium` / `low`, each all-hard, plus a `-forgiving` variant of each marking the two vmaf targets soft) defined in `encoding.target_profiles`, selected by name (`--targets high`) or via `default_target_profile` for a bare run. Raw pairs still work for full control (`--targets vmaf-med:97,...`).
+Quality targets ship as named bundles — **target profiles** (`ultra` / `high` / `medium` / `low`, each all-hard, plus a `~` variant of each — `ultra~`, `high~`, `medium~`, `low~` — marking the two vmaf targets soft) defined in `encoding.target_profiles`, selected by name (`--targets high`) or via `default_target_profile` for a bare run. Raw pairs still work for full control (`--targets vmaf-med:97,...`).
 
 One principle per profile (calibrated on 1080p source, `h265-crisp+slow` fixed runs at CRF 14/18/22/26): **every bar is the anchor run's own measured level** — the vmaf target at the anchor's merged `p10` (vmaf targets use the p10 stat; its `min` carries a first-frame bias, and the p10 level exceeds the p5 median level at every anchor, so no `vmaf-med` bar is shipped — `p10 ≤ median` per chunk means it could never bind), psnr/ssim/vif targets at the duration-weighted p5 of the anchor's per-chunk medians (loose: most of the movie stays at or above the anchor CRF), and psnr/ssim/vif floor safeguards at the anchor's merged min stats (no chunk may measure worse than the anchor's own worst). The crisp anchor carries the grain-preservation focus; there is no per-metric tilt. The full tables live in `default_config.yaml` and [cli-reference.md](cli-reference.md#quality-target-format).
 
@@ -133,9 +133,11 @@ third of chunks funded. Soft targets were then taken out of the budget
 (2026-12-11): with min or mean, a soft target that barely passes collapsed
 the budget and failed attempts that were better on every metric.
 
-Shipped profiles are all-hard; each carries a `-forgiving` variant marking
-vmaf-p10 and vmaf-min soft — softness is adjustable per target or per profile
-layer, in any composition.
+Shipped profiles are all-hard; each carries a `~` variant (`high~` and so on)
+marking vmaf-p10 and vmaf-min soft — the same mark as on a single target, and
+safe to type unquoted because a shell expands a tilde only at the start of a
+word. Softness is adjustable per target or per profile layer, in any
+composition.
 
 One limit follows from the rule: a target set with **no hard target** cannot
 fund anything. The budget is built from hard targets only, so with none it is

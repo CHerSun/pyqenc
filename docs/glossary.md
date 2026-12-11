@@ -41,8 +41,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   funding decision (min of vouchers vs max of soft shortfalls).
 - **target profile** — a named bundle of quality targets
   (`encoding.target_profiles`; `ultra`/`high`/`medium`/`low` shipped
-  all-hard, each with a `-forgiving` variant marking the two vmaf targets
-  soft; calibrated at h265+slow CRF 14/18/22/26 anchor levels). Selected by
+  all-hard, each with a `~` variant (`high~`) marking the two vmaf targets
+  soft — the same mark as on a single target; calibrated at h265+slow CRF
+  14/18/22/26 anchor levels). Selected by
   name via `--targets <name>` or by default via `default_target_profile`.
   The qualified compound of **profile**: "profile" alone means the encoding
   profile.
