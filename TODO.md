@@ -1342,6 +1342,8 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 ## 198. Soft-target scoring is not monotone with two or more soft targets — decouple attempt scoring from the search — needs thinking
 
+**Status note (2026-12-11):** the rule has changed on this branch — only passing hard targets feed the budget, and the bundled `funding_scale` and `funding_max` are 0.7. Everything below describes the former rule and is the evidence for the change.
+
 Found 2026-12-11 while diagnosing a flaky property test of the verdict (the monotonicity test in `tests/test_quality_search_properties.py`, since removed).
 
 The evidence is of two kinds and says which: constructed values fed to the real verdict and to the real search (no encode involved), and the real verdict replayed over the measured attempts of the preserved attempt farm (its location is in the untracked `environment.md`).
