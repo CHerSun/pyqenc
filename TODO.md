@@ -1346,6 +1346,8 @@ Found 2026-12-11 while diagnosing a flaky property test of the verdict (the mono
 
 The evidence is of two kinds and says which: constructed values fed to the real verdict and to the real search (no encode involved), and the real verdict replayed over the measured attempts of the preserved attempt farm (its location is in the untracked `environment.md`).
 
+Cause in one line (user, 2026-12-11): the effect of the `min` function when one of the soft targets just barely passes.
+
 **The verdict.** `_judge_attempt` (`pyqenc/quality.py`) requires every hard target to pass and the cost (the worst soft shortfall, normalized) not to exceed the budget — and the budget is the smallest voucher among the passing targets (`_FUNDING_BUDGET = "min"`, a developer constant; the spec's design text says the mean). A soft target that has just crossed its bar contributes a near-zero voucher, which collapses the budget and starves the other soft miss. A strictly better measurement is then judged worse. Constructed examples, judged by the real verdict:
 
 - shipped `high-forgiving` profile, bundled funding policy, the nine hard targets equal and above their bars in both: `vmaf-p10` 95.20 → 95.40 and `vmaf-min` 91.70 → 91.80 flips `FUNDED` to `MISS`;
@@ -1362,7 +1364,31 @@ The evidence is of two kinds and says which: constructed values fed to the real 
 - `medium-forgiving`: 109 flips in 18 chunks, out of 36,065;
 - `low-forgiving`: 43 flips in 12 chunks, out of 59,224.
 
-The flips sit in both samples and under h265, NVENC and av1 strategies. One chunk of sample `test1` under the NVENC CQ strategy, judged with `high-forgiving` (lower CQ is better quality): `MISS` at CQ 23–26, `FUNDED` 21–22.5, `MISS` 19–20.5, `FUNDED` 18–18.5, `PASS` 15 and below. The budget falls from 0.2030 at CQ 21 to 0.0175 at CQ 20.5, where `vmaf-min` (92.98 against its 92.7 bar) stops being a cost and its own near-zero voucher becomes the budget. The farm's attempts were searched under hard targets, so these are re-judgements of recorded measurements, not the path a forgiving run takes.
+The flips sit in both samples and under h265, NVENC and av1 strategies. One chunk of sample `test1` under the NVENC CQ strategy, judged with `high-forgiving` (lower CQ is better quality): `MISS` at CQ 23–26, `FUNDED` 21–22.5, `MISS` 19–20.5, `FUNDED` 18–18.5, `PASS` 15 and below. The budget falls from 0.2030 at CQ 21 to 0.0175 at CQ 20.5, where `vmaf-min` (92.98 against its 92.7 bar) stops being a cost and its own near-zero voucher becomes the budget. The farm's attempts were searched under hard targets, so these are re-judgements of recorded measurements, not the path a forgiving run takes. One other flipped chunk of the NVENC strategy also shows the encoder's own non-monotonicity below CQ 8, so not every flip there is the rule's; the count keeps strictly-better pairs only.
+
+**Alternative rules on the same attempts.** Three rules per profile level, replayed over the farm: only hard targets (the soft markers removed, so no budget is involved); the shipped `min` with scale 1.0 and maximum 1.0; and `max` with scale 0.5 and maximum 0.5. Lower q is better quality under all six strategies.
+
+| level | rule | attempts passing | chunks with a passing attempt | flips | chunks where a cheaper attempt is admitted, median size saving | funded miss median / worst (VMAF points) | funded deeper than 2 points |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ultra | only hard targets | 1,094 | 592 | 0 | — | — | — |
+| ultra | `min` 1.0 / 1.0 (shipped) | 1,358 | 698 | 34 | 58, 29.0 % | 0.36 / 2.47 | 2 |
+| ultra | `max` 0.5 / 0.5 | 2,014 | 827 | 0 | 86, 46.9 % | 1.06 / 4.30 | 110 |
+| high | only hard targets | 5,851 | 2,164 | 0 | — | — | — |
+| high | `min` 1.0 / 1.0 (shipped) | 6,843 | 2,220 | 83 | 468, 13.9 % | 0.27 / 3.39 | 31 |
+| high | `max` 0.5 / 0.5 | 7,482 | 2,231 | 0 | 538, 23.3 % | 0.54 / 6.81 | 175 |
+| medium | only hard targets | 10,503 | 2,227 | 0 | — | — | — |
+| medium | `min` 1.0 / 1.0 (shipped) | 11,197 | 2,242 | 109 | 347, 38.0 % | 0.55 / 6.47 | 66 |
+| medium | `max` 0.5 / 0.5 | 11,785 | 2,245 | 0 | 498, 47.0 % | 1.04 / 6.47 | 287 |
+| low | only hard targets | 13,085 | 2,243 | 0 | — | — | — |
+| low | `min` 1.0 / 1.0 (shipped) | 13,673 | 2,247 | 43 | 300, 46.2 % | 0.57 / 6.00 | 65 |
+| low | `max` 0.5 / 0.5 | 14,128 | 2,248 | 0 | 410, 58.2 % | 1.13 / 6.00 | 253 |
+
+"Passing" is `PASS` plus `FUNDED`; chunks are counted of 2,248. The saving compares a rule's worst passing recorded attempt with the hard-only rule's for the same chunk.
+
+- `max` 0.5 / 0.5 is monotone on the measured attempts at every level: the largest voucher cannot shrink when a target starts to pass.
+- It is also the looser rule at these coefficients: 1.6–3.5 times the funded attempts, a typical funded miss about twice as deep, and about four times as many attempts funded with a miss deeper than 2 VMAF points (ultra: 2 to 110).
+- Under neither funding rule did a chunk lose all its passing recorded attempts.
+- Everything here stays inside the recorded attempts, which were searched under hard targets.
 
 Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry; decouple attempt scoring from the search.
 
