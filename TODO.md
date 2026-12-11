@@ -1340,68 +1340,15 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 ---
 
-## 198. Soft-target scoring is not monotone with two or more soft targets — decouple attempt scoring from the search — needs thinking
+## 198. Decouple attempt scoring from the search — needs thinking
 
-**Status note (2026-12-11):** the rule has changed on this branch — only passing hard targets feed the budget, and the bundled `funding_scale` and `funding_max` are 0.7. Everything below describes the former rule and is the evidence for the change.
+Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry, especially with two or more soft targets — decouple attempt scoring from the search.
 
-Found 2026-12-11 while diagnosing a flaky property test of the verdict (the monotonicity test in `tests/test_quality_search_properties.py`, since removed).
+Findings and fix so far (2026-12-11): the budget was the smallest voucher over all passing targets, so a soft target that barely passed collapsed it and an attempt that was better on every metric was judged a miss — with two or more soft targets only. Confirmed on the measured attempts of the farm: 34 to 109 flips per shipped soft profile, none under the hard-only ones; and with the real search on straight-line curves the result depended on the starting quality. Fixed by taking soft targets out of the budget: `_judge_attempt` (`pyqenc/quality.py`) builds it from passing hard targets only, `min` stays, and the bundled `funding_scale` and `funding_max` are 0.7. The farm replay shows no flip left; a regression test and a monotonicity property guard the verdict. The full evidence tables are in this item's history in git.
 
-The evidence is of two kinds and says which: constructed values fed to the real verdict and to the real search (no encode involved), and the real verdict replayed over the measured attempts of the preserved attempt farm (its location is in the untracked `environment.md`).
+What the decoupling still has to answer: the search reads only the score's sign and assumes one pass/miss boundary along quality. The rule is monotone now; an encoder's own non-monotonicity (NVENC below CQ 8, seen on one chunk of the farm) is not addressed by it.
 
-Cause in one line (user, 2026-12-11): the effect of the `min` function when one of the soft targets just barely passes.
-
-**The verdict.** `_judge_attempt` (`pyqenc/quality.py`) requires every hard target to pass and the cost (the worst soft shortfall, normalized) not to exceed the budget — and the budget is the smallest voucher among the passing targets (`_FUNDING_BUDGET = "min"`, a developer constant; the spec's design text says the mean). A soft target that has just crossed its bar contributes a near-zero voucher, which collapses the budget and starves the other soft miss. A strictly better measurement is then judged worse. Constructed examples, judged by the real verdict:
-
-- shipped `high-forgiving` profile, bundled funding policy, the nine hard targets equal and above their bars in both: `vmaf-p10` 95.20 → 95.40 and `vmaf-min` 91.70 → 91.80 flips `FUNDED` to `MISS`;
-- one hard and two soft targets, every metric improved (`psnr-med` 50.0 → 50.5, `ssim-med` 98.0 → 98.2, `vmaf-min` 92.5 → 93.0): `FUNDED` to `MISS`; 325 of 3,488 passing ordered samples in that setup flip;
-- with exactly one soft target the verdict is monotone (0 flips among 116 passing ordered samples in 60,000): nothing is left to fund once that target crosses its bar.
-
-**The search.** `QualitySearch` consumes only the score's sign: `record()` scores every attempt with the funding-aware `_score_attempt`, `_step_from_passing` brackets the best passing attempt against the nearest failing one above it and then walks only toward the worse endpoint, and `_three_point_step` fits a parabola through the scores. All of it assumes a single pass/miss boundary along quality. Constructed curves through the real search: on three straight lines (each metric rising linearly as CRF drops) over CRF 14–30 at granularity 0.5 the verdict runs: `PASS` at 14, `FUNDED` 14.5–19.5, `MISS` 20–23, `FUNDED` 23.5–28, `MISS` 28.5–30. Started at 20, 21 or 22 the search stops after 6–7 attempts at CRF 19.5 with the targets met and never tries 23.5–28; started at 18 or 24 it ends at CRF 28. The result depends on the starting quality.
-
-**On measured attempts.** Every attempt sidecar of the farm — 16,337 attempts in 2,248 chunk × strategy groups from two samples and six strategies — re-judged under the shipped profiles. Only pairs were counted where one attempt is better or equal on every target of the profile and strictly better on at least one, so measurement noise cannot produce a flip: 107,512 such pairs.
-
-- all four hard profiles (control): 0 flips;
-- `ultra-forgiving`: 34 flips in 14 chunks, out of 1,760 pairs where the weaker attempt passes;
-- `high-forgiving`: 83 flips in 16 chunks, out of 13,058;
-- `medium-forgiving`: 109 flips in 18 chunks, out of 36,065;
-- `low-forgiving`: 43 flips in 12 chunks, out of 59,224.
-
-The flips sit in both samples and under h265, NVENC and av1 strategies. One chunk of sample `test1` under the NVENC CQ strategy, judged with `high-forgiving` (lower CQ is better quality): `MISS` at CQ 23–26, `FUNDED` 21–22.5, `MISS` 19–20.5, `FUNDED` 18–18.5, `PASS` 15 and below. The budget falls from 0.2030 at CQ 21 to 0.0175 at CQ 20.5, where `vmaf-min` (92.98 against its 92.7 bar) stops being a cost and its own near-zero voucher becomes the budget. The farm's attempts were searched under hard targets, so these are re-judgements of recorded measurements, not the path a forgiving run takes. One other flipped chunk of the NVENC strategy also shows the encoder's own non-monotonicity below CQ 8, so not every flip there is the rule's; the count keeps strictly-better pairs only.
-
-**Alternative rules on the same attempts.** Four rules per profile level, replayed over the farm: only hard targets (the soft markers removed, so no budget is involved); the shipped `min` with scale 1.0 and maximum 1.0; `min` over the passing hard targets' vouchers only (scale 1.0 and maximum 1.0; soft targets stay fundable but never feed the budget); and `max` with scale 0.5 and maximum 0.5. Lower q is better quality under all six strategies. The hard-targets-only budget is a rule the code does not have: its decision was rebuilt from the app's own pieces and checked against the real verdict with nothing excluded (0 mismatches in 65,348 verdicts).
-
-| level | rule | attempts passing | chunks with a passing attempt | flips | chunks where a cheaper attempt is admitted, median size saving | funded miss median / worst (VMAF points) | funded deeper than 2 points |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| ultra | only hard targets | 1,094 | 592 | 0 | — | — | — |
-| ultra | `min` 1.0 / 1.0 (shipped) | 1,358 | 698 | 34 | 58, 29.0 % | 0.36 / 2.47 | 2 |
-| ultra | `min` over hard targets only, 1.0 / 1.0 | 1,525 | 728 | 0 | 64, 34.3 % | 0.67 / 3.01 | 26 |
-| ultra | `max` 0.5 / 0.5 | 2,014 | 827 | 0 | 86, 46.9 % | 1.06 / 4.30 | 110 |
-| high | only hard targets | 5,851 | 2,164 | 0 | — | — | — |
-| high | `min` 1.0 / 1.0 (shipped) | 6,843 | 2,220 | 83 | 468, 13.9 % | 0.27 / 3.39 | 31 |
-| high | `min` over hard targets only, 1.0 / 1.0 | 7,049 | 2,226 | 0 | 481, 15.3 % | 0.38 / 4.43 | 106 |
-| high | `max` 0.5 / 0.5 | 7,482 | 2,231 | 0 | 538, 23.3 % | 0.54 / 6.81 | 175 |
-| medium | only hard targets | 10,503 | 2,227 | 0 | — | — | — |
-| medium | `min` 1.0 / 1.0 (shipped) | 11,197 | 2,242 | 109 | 347, 38.0 % | 0.55 / 6.47 | 66 |
-| medium | `min` over hard targets only, 1.0 / 1.0 | 11,365 | 2,244 | 0 | 369, 40.5 % | 0.72 / 6.47 | 141 |
-| medium | `max` 0.5 / 0.5 | 11,785 | 2,245 | 0 | 498, 47.0 % | 1.04 / 6.47 | 287 |
-| low | only hard targets | 13,085 | 2,243 | 0 | — | — | — |
-| low | `min` 1.0 / 1.0 (shipped) | 13,673 | 2,247 | 43 | 300, 46.2 % | 0.57 / 6.00 | 65 |
-| low | `min` over hard targets only, 1.0 / 1.0 | 13,774 | 2,248 | 0 | 323, 51.2 % | 0.71 / 6.00 | 99 |
-| low | `max` 0.5 / 0.5 | 14,128 | 2,248 | 0 | 410, 58.2 % | 1.13 / 6.00 | 253 |
-
-"Passing" is `PASS` plus `FUNDED`; chunks are counted of 2,248. The saving compares a rule's worst passing recorded attempt with the hard-only rule's for the same chunk.
-
-- `max` 0.5 / 0.5 is monotone on the measured attempts at every level: the largest voucher cannot shrink when a target starts to pass.
-- `min` over the passing hard targets only is monotone at every level too, and sits next to the shipped rule: its budget is never smaller (soft targets only ever lowered it), so everything the shipped rule passes still passes, and the extra passes are the attempts the collapse used to reject. It funds 1.2–1.6 times the shipped count, against 1.6–3.5 for `max` 0.5 / 0.5.
-- It is also the looser rule at these coefficients: 1.6–3.5 times the funded attempts, a typical funded miss about twice as deep, and about four times as many attempts funded with a miss deeper than 2 VMAF points (ultra: 2 to 110).
-- Under none of the funding rules did a chunk lose all its passing recorded attempts.
-- Everything here stays inside the recorded attempts, which were searched under hard targets.
-
-Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry; decouple attempt scoring from the search.
-
-Expected behaviour: a strictly better attempt is never judged worse than a worse one, and the search finds the cheapest passing quality whatever quality it starts from. A property test over arbitrary target sets, two or more soft targets included, goes with the fix.
-
-See also 18.
+See also 199.
 
 ---
 
