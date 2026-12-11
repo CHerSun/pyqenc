@@ -1,8 +1,6 @@
 """Module-level constants for pyqenc."""
 # CHerSun 2026
 
-import re
-
 THRESHOLD_ATTEMPTS_WARNING = 10
 """Threshold for warning about excessive encoding attempts."""
 
@@ -139,15 +137,6 @@ TIMESTAMPS_FILENAME = "timestamps.txt"
 """Filename for the per-frame PTS timestamp index produced by ExtractionPhase."""
 CHAPTERS_FILENAME = "chapters.xml"
 """Filename for the extracted chapter edition produced by ExtractionPhase."""
-
-# Artifact discovery patterns
-CHUNK_NAME_PATTERN = re.compile(
-    r"^(?:\d{2,}꞉\d{2}꞉\d{2}․\d{3})-(?:\d{2,}꞉\d{2}꞉\d{2}․\d{3})$"
-)
-"""Regex that validates and matches timestamp-based chunk ids composed by
-``VideoStreamChunk.format_chunk_id``.  A stem has the form
-``HH꞉MM꞉SS․mmm-HH꞉MM꞉SS․mmm`` where ``꞉`` is ``TIME_SEPARATOR_SAFE`` and
-``․`` is ``TIME_SEPARATOR_MS``."""
 
 # Audio processing — filename conventions
 CHAIN_FILENAME_SUFFIX = " chain="

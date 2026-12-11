@@ -195,12 +195,6 @@ def _make_phase(work_dir: Path, stream: ExtendedVideoStream | None) -> ChunkingP
 # ---------------------------------------------------------------------------
 
 class TestChunkIdFormatting:
-    def test_matches_chunk_name_pattern(self):
-        """Output of VideoStreamChunk.format_chunk_id must match CHUNK_NAME_PATTERN."""
-        from pyqenc.constants import CHUNK_NAME_PATTERN
-        name = VideoStreamChunk.format_chunk_id(0.0, 13.33)
-        assert CHUNK_NAME_PATTERN.match(name), f"Pattern mismatch: {name!r}"
-
     def test_zero_start(self):
         """Zero start timestamp produces correct zero-padded hours/minutes."""
         name = VideoStreamChunk.format_chunk_id(0.0, 13.33)
