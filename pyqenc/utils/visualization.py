@@ -923,11 +923,10 @@ class QualityMeasurer:
         output_dir.mkdir(parents=True, exist_ok=True)
         cwd = metrics_output_dir if metrics_output_dir is not None else output_dir
 
-        bar_title         = encoded.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")
         _total_complexity = duration_seconds or 0.0  # single ffmpeg run, linear time
 
         if show_progress is True:
-            with ProgressBar(_total_complexity, title=f"Metrics: {bar_title}", show_counters=False) as advance:
+            with ProgressBar(_total_complexity, title=f"Metrics: {encoded.stem}", show_counters=False) as advance:
                 artifacts, run_frames = await self._generate_metrics(
                     encoded, reference, ref_crop,
                     output_prefix    = str(cwd / f"{encoded.stem}."),
