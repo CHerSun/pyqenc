@@ -14,10 +14,6 @@ from typing import Literal, cast
 
 import matplotlib
 
-from pyqenc.constants import (
-    TIME_SEPARATOR_MS,
-    TIME_SEPARATOR_SAFE,
-)
 from pyqenc.models import CropParams
 from pyqenc.quality import (
     QualityLogs,
@@ -1133,10 +1129,7 @@ class QualityMeasurer:
                 "At least one valid metric file (PSNR, SSIM, VMAF, or VIF) is required."
             )
 
-        plot_title = (
-            f"Quality metrics\n"
-            f"{encoded.stem.replace(TIME_SEPARATOR_MS, '.').replace(TIME_SEPARATOR_SAFE, ':')}"
-        )
+        plot_title = f"Quality metrics\n{encoded.stem}"
         create_unified_plot(
             series_norm         = series,
             stats               = stats,
