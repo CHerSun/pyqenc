@@ -137,6 +137,14 @@ Shipped profiles are all-hard; each carries a `-forgiving` variant marking
 vmaf-p10 and vmaf-min soft — softness is adjustable per target or per profile
 layer, in any composition.
 
+One limit follows from the rule: a target set with **no hard target** cannot
+fund anything. The budget is built from hard targets only, so with none it is
+empty and `~` has no effect — every soft target then behaves as a hard one.
+The shipped profiles all carry nine hard targets, so this bites a custom
+target set made of soft targets alone (`--targets "vmaf-min:~95"` is one).
+How to give such a set a budget without destabilizing the scoring again is an
+open question.
+
 ## Winning-limiter distribution
 
 At the end of the encoding phase `pyqenc` prints a per-strategy summary that groups every chunk's winning attempt by its **limiter** — the target that decided the outcome for that chunk: the tightest satisfied target on a passing chunk, or the worst-missed target on a chunk whose search ended without a pass. The per-attempt `•`/`✘` markers aggregate into this table. It is also persisted in `encoding.yaml` and re-printed verbatim on fully-reused runs.

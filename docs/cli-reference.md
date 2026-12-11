@@ -191,7 +191,8 @@ within its allowance — `max(1, min(comparison_range, 100 − bar))` raw points
 and does not exceed the funding budget aggregated from the passing hard
 targets' surpluses (min of their contributions, each capped at one
 `comparison_range`, scaled by `encoding.funding_scale`, then capped at
-`encoding.funding_max`; a passing soft target never adds to it). Funded
+`encoding.funding_max`; a passing soft target never adds to it). A target
+set with no hard target cannot fund — there `~` has no effect. Funded
 attempts and winners log with the `≈` glyph and appear as a `fund ≈` state
 in the winning-limiter distribution; unfunded and beyond-allowance misses
 behave as ordinary misses.
