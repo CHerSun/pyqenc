@@ -16,6 +16,7 @@ Read related docs if needed for the task.
 - Published docs (went into main) — could contain a short backwards reference.
 - Specs — are the history, the snapshot in time. New specs could override previous ones, but previous ones shouldn't be rewritten.
 - Research docs (logbooks) — should follow a schema: what we are researching and why, what is the expected outcome; after that a loop of hypothesis-its research/testing-reasoning, repeated until we exhaust search options or find a suitable solution; concise research summary.
+- When something changes, the docs are checked against the actual state in the same change — the rule is in `.kiro/steering/agent-workflow.md` (Docs follow the change)
 
 ## Rules — `.kiro/steering/`
 
@@ -25,7 +26,7 @@ Product:
 
 Process:
 
-- `agent-workflow.md` — approach approval, versioning/commits/branching, git, TODO-backlog rules, the tests gate
+- `agent-workflow.md` — approach approval, versioning/commits/branching, git, TODO-backlog rules, docs follow the change, the tests gate
 - `agent-specs.md` — spec authoring: EARS notation, folder lifecycle
 - `agent-testing.md` — test rules (PyTest + Hypothesis, black-box); mandatory read before touching tests
 
