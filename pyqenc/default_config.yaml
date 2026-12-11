@@ -36,8 +36,22 @@ encoding:
     # (worst-frame floor); vmaf carries min + p10 only (a derived vmaf-median
     # always sits below its p10 bar and could never bind).
     # DEFAULT setup includes both med, p10 and min. med is the main target, p10 is a stable floor, while min is a potentially unstable floor.
-    # DEFAULT setup marks vmaf as soft target (fundable if other metrics surplus allows) - to avoid significant skew, like on dark or blurry scenes, where vmaf deeps too low.
+    # DEFAULT setup is all-hard; the *-forgiving variants mark the two vmaf targets soft
+    # (fundable if other metrics' surplus allows) - to avoid significant skew, like on dark
+    # or blurry scenes, where vmaf deeps too low.
     ultra:               # ≈ CRF 13-14
+      - "vmaf-p10:96.5"
+      - "vmaf-min:94.9"
+      - "psnr-med:48.6"
+      - "psnr-p10:47.6"
+      - "psnr-min:45.1"
+      - "ssim-med:99.0"
+      - "ssim-p10:98.8"
+      - "ssim-min:98.4"
+      - "vif-med:95.7"
+      - "vif-p10:94.5"
+      - "vif-min:92.4"
+    ultra-forgiving:     # ≈ CRF 13-14 with vmaf as soft targets
       - "vmaf-p10:~96.5"
       - "vmaf-min:~94.9"
       - "psnr-med:48.6"
@@ -50,6 +64,18 @@ encoding:
       - "vif-p10:94.5"
       - "vif-min:92.4"
     high:                # ≈ CRF 17-18
+      - "vmaf-p10:95.3"
+      - "vmaf-min:92.7"
+      - "psnr-med:46.4"
+      - "psnr-p10:45.2"
+      - "psnr-min:42.8"
+      - "ssim-med:98.5"
+      - "ssim-p10:98.1"
+      - "ssim-min:97.4"
+      - "vif-med:93.5"
+      - "vif-p10:91.6"
+      - "vif-min:88.5"
+    high-forgiving:      # ≈ CRF 17-18 with vmaf as soft targets
       - "vmaf-p10:~95.3"
       - "vmaf-min:~92.7"
       - "psnr-med:46.4"
@@ -62,6 +88,18 @@ encoding:
       - "vif-p10:91.6"
       - "vif-min:88.5"
     medium:              # ≈ CRF 21-22
+      - "vmaf-p10:93.8"
+      - "vmaf-min:90.2"
+      - "psnr-med:44.4"
+      - "psnr-p10:43.0"
+      - "psnr-min:41.4"
+      - "ssim-med:97.8"
+      - "ssim-p10:97.3"
+      - "ssim-min:96.4"
+      - "vif-med:90.9"
+      - "vif-p10:88.6"
+      - "vif-min:84.5"
+    medium-forgiving:    # ≈ CRF 21-22 with vmaf as soft targets
       - "vmaf-p10:~93.8"
       - "vmaf-min:~90.2"
       - "psnr-med:44.4"
@@ -74,6 +112,18 @@ encoding:
       - "vif-p10:88.6"
       - "vif-min:84.5"
     low:                 # ≈ CRF 25-26
+      - "vmaf-p10:91.6"
+      - "vmaf-min:87.6"
+      - "psnr-med:42.2"
+      - "psnr-p10:41.2"
+      - "psnr-min:39.6"
+      - "ssim-med:97.1"
+      - "ssim-p10:96.7"
+      - "ssim-min:95.1"
+      - "vif-med:88.4"
+      - "vif-p10:85.9"
+      - "vif-min:81.8"
+    low-forgiving:       # ≈ CRF 25-26 with vmaf as soft targets
       - "vmaf-p10:~91.6"
       - "vmaf-min:~87.6"
       - "psnr-med:42.2"
