@@ -123,6 +123,14 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
 
 ## Chunking
 
+- **chunk** — one window of the source video: a `[start, end)` range on the
+  source timeline (`VideoStreamChunk` — the stream it belongs to plus its two
+  timestamps and frame count). The unit of encoding: the *quality search* runs
+  per chunk and an *attempt* is one encoded chunk. A chunk is a window, not a
+  file — nothing is cut out of the source; its attempts encode the window
+  straight from it. Its **chunk id** is the window spelled as two times
+  (`00꞉00꞉05․756-00꞉00꞉15․182`, shown with `:` and `.` in the display form)
+  and names every attempt and winner file of the chunk.
 - **content scoring** — the producer of the splitter's input, the per-frame
   **content-score trace**: one decode, PySceneDetect used purely as a scorer
   via its stats manager (its cut logic and threshold play no role).
