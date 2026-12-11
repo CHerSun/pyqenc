@@ -141,7 +141,8 @@ CHAPTERS_FILENAME = "chapters.xml"
 # Audio processing — filename conventions
 CHAIN_FILENAME_SUFFIX = " chain="
 """Filename suffix marking a produced chain output: ``<stream name> chain=<name>.<ext>``.
-The chain name that follows is parsed back out for exact-name artifact invalidation."""
+Recovery and invalidation compose this name from the live tracks and chains and
+match it against the directory listing; it is never parsed back."""
 
 # ffmpeg argument tokens (used when building audio chain commands)
 FFMPEG_EXECUTABLE = "ffmpeg"

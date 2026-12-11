@@ -186,7 +186,7 @@ Recovery runs on two state axes that never blur:
   memory.
 - **Presence completeness** (`ABSENT` / `PARTIAL` / `COMPLETE`): are the
   expected files here? Classified by consuming payload-owned expected names
-  out of directory listings — name families (compose and parse) are owned by
+  out of directory listings — name families (compose-only) are owned by
   the entities (`EncodedChunk`, `MergedVideo`, the chain module), and
   lookups are exact-name, never globbed or parsed.
 
