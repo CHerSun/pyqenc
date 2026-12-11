@@ -903,7 +903,6 @@ class QualityMeasurer:
         chunk_start_seconds: float             = 0.0,
         ref_scale:           tuple[int, int] | None = None,
         dist_scale:          tuple[int, int] | None = None,
-        bar_title:           str | None        = None,
         metrics_output_dir:  Path | None       = None,
     ) -> QualityMeasurement:
         """Async variant of ``measure_chunk`` for use inside a running event loop.
@@ -913,8 +912,6 @@ class QualityMeasurer:
         an ``async`` context (e.g. ``run_measure``).
 
         Args:
-            bar_title:          Override the progress bar title.  When ``None``,
-                                defaults to the encoded file stem.
             metrics_output_dir: Directory for raw metric ``.tmp`` files.  When
                                 ``None``, uses ``output_dir``.
             (all other args same as ``measure_chunk``)
@@ -926,12 +923,11 @@ class QualityMeasurer:
         output_dir.mkdir(parents=True, exist_ok=True)
         cwd = metrics_output_dir if metrics_output_dir is not None else output_dir
 
-        resolved_title    = bar_title if bar_title is not None \
-            else encoded.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")
+        bar_title         = encoded.stem.replace(TIME_SEPARATOR_MS, ".").replace(TIME_SEPARATOR_SAFE, ":")
         _total_complexity = duration_seconds or 0.0  # single ffmpeg run, linear time
 
         if show_progress is True:
-            with ProgressBar(_total_complexity, title=f"Metrics: {resolved_title}", show_counters=False) as advance:
+            with ProgressBar(_total_complexity, title=f"Metrics: {bar_title}", show_counters=False) as advance:
                 artifacts, run_frames = await self._generate_metrics(
                     encoded, reference, ref_crop,
                     output_prefix    = str(cwd / f"{encoded.stem}."),
