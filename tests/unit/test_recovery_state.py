@@ -52,7 +52,7 @@ def _make_complete_pair(
     sidecar = encoded_dir / EncodedChunk.format_winner_sidecar_name(chunk_id)
     mkv.write_bytes(b"\x00" * 64)
     sidecar.write_text(
-        yaml.dump({"quality": str(quality), "targets_met": True, "metrics": {"vmaf_min": 95.0}}),
+        yaml.dump({"quality": str(quality), "targets_met": True, "metrics": {"vmaf-min": 95.0}}),
         encoding="utf-8",
     )
     return mkv

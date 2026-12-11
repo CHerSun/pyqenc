@@ -7,7 +7,7 @@ search for iterative encoding optimization.
 # CHerSun 2026
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
@@ -19,6 +19,7 @@ from pyqenc.models import CropParams, FundingPolicy, QualityTarget, join_filter_
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MetricMap,
+    MetricStatKey,
     MetricType,
     TargetedMetrics,
 )
@@ -209,17 +210,17 @@ async def run_metrics(
             ext = output_extension if output_extension is not None else branch.info.log_extension
             metric_filters.append(
                 f"[{ld}][{lr}]{lib}={options}"
-                f"log_path={output_prefix}{branch.value}{ext}:log_fmt=json:feature=name=vif"
+                f"log_path={output_prefix}{branch.safe_name()}{ext}:log_fmt=json:feature=name=vif"
             )
         elif branch == MetricType.SSIM:
             ext = output_extension if output_extension is not None else branch.info.log_extension
             metric_filters.append(
-                f"[{ld}][{lr}]ssim=stats_file={output_prefix}{branch.value}{ext}"
+                f"[{ld}][{lr}]ssim=stats_file={output_prefix}{branch.safe_name()}{ext}"
             )
         elif branch == MetricType.PSNR:
             ext = output_extension if output_extension is not None else branch.info.log_extension
             metric_filters.append(
-                f"[{ld}][{lr}]psnr=stats_file={output_prefix}{branch.value}{ext}"
+                f"[{ld}][{lr}]psnr=stats_file={output_prefix}{branch.safe_name()}{ext}"
             )
 
     filter_complex = f"{f_dist};{f_ref};" + ";".join(metric_filters)
@@ -307,7 +308,7 @@ def _miss_allowance(target: QualityTarget) -> float:
     return max(1.0, min(info.comparison_range, 100.0 - target.value))
 
 
-def _funding_budget(vouchers: dict[str, float], funding: FundingPolicy) -> float:
+def _funding_budget(vouchers: Mapping[MetricStatKey, float], funding: FundingPolicy) -> float:
     """Aggregate capped per-target vouchers into the funding budget.
 
     The scale multiplies the aggregation first; the maximum caps the scaled
@@ -317,9 +318,9 @@ def _funding_budget(vouchers: dict[str, float], funding: FundingPolicy) -> float
     if not vouchers:
         return 0.0
     if _FUNDING_BUDGET == "metricmax":
-        best: dict[str, float] = {}
-        for name, contribution in vouchers.items():
-            metric = name.split("-")[0]
+        best: dict[MetricType, float] = {}
+        for identity, contribution in vouchers.items():
+            metric = identity.metric
             best[metric] = max(best.get(metric, 0.0), contribution)
         aggregated = sum(best.values())
     else:
@@ -384,8 +385,8 @@ def _judge_attempt(
     for target in quality_targets:
         if target.identity not in metrics:
             raise ValueError(
-                f"Missing metric key '{target.identity.sidecar_key()}' in metrics. "
-                f"Available keys: {[key.sidecar_key() for key in metrics]}"
+                f"Missing metric key '{target.identity.display_name()}' in metrics. "
+                f"Available keys: {[key.display_name() for key in metrics]}"
             )
     if not quality_targets:
         return _Judgement(0.0, [])  # no targets: trivially met (early acceptance)
@@ -393,7 +394,7 @@ def _judge_attempt(
     fail_score   = 0.0
     pass_score   = 0.0
     any_fail     = False
-    vouchers: dict[str, float] = {}   # capped normalized surpluses of passing targets
+    vouchers: dict[MetricStatKey, float] = {}   # capped normalized surpluses of passing targets
     costs:     list[float]     = []   # normalized shortfalls of fundable soft misses
     margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
     funded:    list[tuple[QualityTarget, float]] = []  # in-allowance soft misses
@@ -407,12 +408,12 @@ def _judge_attempt(
 
         logger.debug(
             "_judge_attempt: %s actual=%.4f target=%.4f deficit=%.4f normalized=%.6f",
-            target.identity.sidecar_key(), actual, target.value, deficit, normalized,
+            target.identity.display_name(), actual, target.value, deficit, normalized,
         )
 
         if deficit >= 0.0:
             pass_score += normalized
-            vouchers[target.identity.cli_key()] = min(normalized, 1.0)
+            vouchers[target.identity] = min(normalized, 1.0)
             margins.append((deficit, info.acceptance_delta))
         elif target.soft and -deficit <= _miss_allowance(target):
             costs.append(-normalized)
@@ -860,7 +861,7 @@ class QualitySearch:
             "QualitySearch: bracket step between %s (pass) and %s (miss): "
             "earliest crossing %.2f (%s) -> %s",
             self._quality_at(passing_depth), self._quality_at(failing_depth),
-            self._estimated_quality(crossing), crossing_target.identity.sidecar_key(), next_quality,
+            self._estimated_quality(crossing), crossing_target.identity.display_name(), next_quality,
         )
         return next_quality
 

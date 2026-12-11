@@ -44,7 +44,7 @@ _STATISTICS = ["min", "median", "max", "p05", "p10", "p25", "p75", "p90", "p95"]
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 

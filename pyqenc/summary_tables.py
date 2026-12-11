@@ -95,7 +95,7 @@ class StrategyRow(BaseModel):
         strategy:   Display name of the strategy.
         size_bytes: Total size of the population's outputs (bytes).
         metrics:    The targeted metric subset — the role instance in
-                    memory, canonical ``vmaf_median`` string keys on disk.
+                    memory, ``vmaf-median`` display-name keys on disk.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

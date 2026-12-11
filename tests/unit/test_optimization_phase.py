@@ -71,7 +71,7 @@ _S3 = next(s for s in _ALL_STRATEGIES if s.preset == "slow" and s.profile == "h2
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
@@ -1208,10 +1208,10 @@ class TestDominancePruning:
         strategy that wins only those stays dominated."""
         results = [
             _result("a+slow", 1000, {
-                "vmaf_p10": 90.0, "vmaf_median": 93.0, "vmaf_std": 1.0, "vmaf_max": 95.0,
+                "vmaf-p10": 90.0, "vmaf-median": 93.0, "vmaf-std": 1.0, "vmaf-max": 95.0,
             }),
             _result("b+slow", 1400, {
-                "vmaf_p10": 88.0, "vmaf_median": 91.0, "vmaf_std": 2.0, "vmaf_max": 99.0,
+                "vmaf-p10": 88.0, "vmaf-median": 91.0, "vmaf-std": 2.0, "vmaf-max": 99.0,
             }),
         ]
         assert OptimizationPhase._dominance_survivors(results, _TOL) == ["a+slow"]
@@ -1329,8 +1329,8 @@ class TestAnchorTargets:
         anchor = _result(
             "av1+slow", 1000,
             {
-                "vif_p10": 81.0, "vif_median": 84.0, "vif_max": 92.0,
-                "vmaf_p10": 88.5, "vmaf_median": 91.2, "vmaf_std": 1.0,
+                "vif-p10": 81.0, "vif-median": 84.0, "vif-max": 92.0,
+                "vmaf-p10": 88.5, "vmaf-median": 91.2, "vmaf-std": 1.0,
             },
         )
         targets = OptimizationPhase._anchor_targets_from(anchor)
@@ -1511,16 +1511,16 @@ class TestFixedComparedExecute:
         # (dominates it); h265-aq is smallest with the weakest metrics
         # (incomparable with both). std/max are noise outside the set.
         "h265-aq+slow": {
-            "vmaf_p10": 87.0, "vmaf_median": 91.0, "vmaf_std": 1.1, "vmaf_max": 96.0,
-            "vif_p10": 81.0, "vif_median": 84.0, "vif_max": 91.0,
+            "vmaf-p10": 87.0, "vmaf-median": 91.0, "vmaf-std": 1.1, "vmaf-max": 96.0,
+            "vif-p10": 81.0, "vif-median": 84.0, "vif-max": 91.0,
         },
         "h265+slow": {
-            "vmaf_p10": 89.5, "vmaf_median": 93.1, "vmaf_std": 1.0, "vmaf_max": 95.0,
-            "vif_p10": 87.5, "vif_median": 90.3, "vif_max": 92.0,
+            "vmaf-p10": 89.5, "vmaf-median": 93.1, "vmaf-std": 1.0, "vmaf-max": 95.0,
+            "vif-p10": 87.5, "vif-median": 90.3, "vif-max": 92.0,
         },
         "h265-crisp+slow": {
-            "vmaf_p10": 88.5, "vmaf_median": 92.0, "vmaf_std": 2.0, "vmaf_max": 99.0,
-            "vif_p10": 83.0, "vif_median": 85.0, "vif_max": 94.0,
+            "vmaf-p10": 88.5, "vmaf-median": 92.0, "vmaf-std": 2.0, "vmaf-max": 99.0,
+            "vif-p10": 83.0, "vif-median": 85.0, "vif-max": 94.0,
         },
     }
 
@@ -1718,7 +1718,7 @@ class TestFixedAlwaysRuns:
         write_yaml_atomic(
             strategy_dir / _EC.format_winner_sidecar_name(chunks[0].safe_name()),
             {"quality": "18.0", "targets_met": True, "frame_count": 24,
-             "metrics": {"vmaf_p10": 87.0, "vmaf_median": 91.0}},
+             "metrics": {"vmaf-p10": 87.0, "vmaf-median": 91.0}},
         )
 
         async def _fake_parallel(**_kwargs: object) -> _EncodingResult:
@@ -1779,7 +1779,7 @@ class TestFixedAlwaysRuns:
             write_yaml_atomic(
                 kept_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
                 {"quality": "18.0", "targets_met": True, "frame_count": 24,
-                 "metrics": {"vmaf_median": 95.0}},
+                 "metrics": {"vmaf-median": 95.0}},
             )
 
         # Strategy B: the pending re-test — the pool seeds it and its return
@@ -1798,7 +1798,7 @@ class TestFixedAlwaysRuns:
             write_yaml_atomic(
                 pending_dir / _EC.format_winner_sidecar_name(chunks[0].safe_name()),
                 {"quality": "18.0", "targets_met": True, "frame_count": 24,
-                 "metrics": {"vmaf_median": 93.0}},
+                 "metrics": {"vmaf-median": 93.0}},
             )
             result.encoded_chunks[pending.display_name()] = [
                 _build_encoded_chunk(chunk=chunks[0], strategy=pending, path=mkv_b, frame_count=24)

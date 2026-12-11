@@ -74,12 +74,12 @@ from pyqenc.utils.yaml_utils import load_model
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
 def _mm(**pairs: float) -> MeasuredMetrics:
-    """Build a measured map from sidecar-form keys (``_mm(vmaf_min=96.0)``)."""
+    """Build a measured map from sidecar-form keys (``_mm(vmaf-min=96.0)``)."""
     return MeasuredMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
@@ -987,7 +987,7 @@ class TestMissedTargetsWarning:
 
     def test_soft_only_miss_is_info_not_warning(self, caplog) -> None:
         """A soft miss alone never escalates — the slack is what the target
-        set asked for.  It is named at info with the approximate bar and the
+        set asked for.  It is named at info with its typed target and the
         shortfall, stating the merge-level funding refused it."""
         import logging as _logging
 
@@ -1010,14 +1010,14 @@ class TestMissedTargetsWarning:
         assert len(infos) == 1, "exactly one info line expected"
         msg = infos[0].getMessage()
         assert "h265+slow" in msg and "vmaf-min" in msg and "91.6" in msg
-        assert "≈93.0" in msg, "the soft bar carries the approximate marker"
+        assert "vmaf-min:~93.0" in msg, "the soft target is named in its typed form"
         assert "short 1.4" in msg
         assert "unfunded" in msg
         assert "psnr-min" not in msg, "met metrics must not appear"
 
     def test_hard_miss_escalates_with_soft_misses_listed(self, caplog) -> None:
-        """A hard miss keeps the WARNING; soft misses ride along with their
-        approximate-bar phrasing instead of reading as hard failures."""
+        """A hard miss keeps the WARNING; soft misses ride along, each named by
+        its typed target instead of reading as a hard failure."""
         import logging as _logging
 
         from pyqenc.models import QualityTarget
@@ -1038,8 +1038,8 @@ class TestMissedTargetsWarning:
         assert len(warnings) == 1
         msg = warnings[0].getMessage()
         assert "missed quality targets" in msg
-        assert "psnr-min" in msg and "42.8" in msg
-        assert "vmaf-min" in msg and "≈93.0" in msg, "soft entry keeps its marker"
+        assert "psnr-min" in msg and "(target psnr-min:43.0)" in msg
+        assert "vmaf-min:~93.0" in msg, "soft entry keeps its ~ marker"
 
 
 # ---------------------------------------------------------------------------
@@ -1306,8 +1306,8 @@ class TestPerOutputSidecarShape:
         assert record.winners.size == 1
         assert record.strategy.token, "strategy IS the args fingerprint (Req 61)"
         # Retention: the FULL measured set (incl. stats outside any target set).
-        assert record.metrics[MetricStatKey.parse("vmaf_std")] == 1.2
-        assert record.metrics[MetricStatKey.parse("vmaf_max")] == 99.0
+        assert record.metrics[MetricStatKey.parse("vmaf-std")] == 1.2
+        assert record.metrics[MetricStatKey.parse("vmaf-max")] == 99.0
 
     def test_search_record_round_trips_via_the_mode_union(self, tmp_path: Path) -> None:
         """Save → load dispatches to the SEARCH variant carrying the targets

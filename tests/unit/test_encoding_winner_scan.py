@@ -58,12 +58,12 @@ _TARGETS = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0)]
 
 
 def _mm(**pairs: float) -> MeasuredMetrics:
-    """Build a full measured set from sidecar-form keys (``_mm(vmaf_min=96.0)``)."""
+    """Build a full measured set from sidecar-form keys (``_mm(vmaf-min=96.0)``)."""
     return MeasuredMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
@@ -109,7 +109,7 @@ def _make_winner(
     winner.write_bytes(b"x" * 16)
     sidecar: dict = {
         "quality": str(quality),
-        "metrics": {"vmaf_min": 94.5},
+        "metrics": {"vmaf-min": 94.5},
         "frame_count": frames,
     }
     (strategy_dir / EncodedChunk.format_winner_sidecar_name(chunk.safe_name())).write_text(
@@ -153,8 +153,8 @@ class TestWinnerTargetedSubset:
     in fixed mode on the 2026-10-09 real run — the anchor never elected)."""
 
     _FULL: ClassVar[dict[str, float]] = {
-        "vmaf_min": 91.0, "vmaf_p10": 95.0, "vmaf_median": 96.5, "vmaf_max": 99.0,
-        "vmaf_std": 1.2, "psnr_p10": 45.0, "psnr_median": 48.0, "ssim_min": 97.0,
+        "vmaf-min": 91.0, "vmaf-p10": 95.0, "vmaf-median": 96.5, "vmaf-max": 99.0,
+        "vmaf-std": 1.2, "psnr-p10": 45.0, "psnr-median": 48.0, "ssim-min": 97.0,
     }
 
     def test_search_persists_the_target_keys_only(self) -> None:
@@ -166,7 +166,7 @@ class TestWinnerTargetedSubset:
             targets=["vmaf-median:96.0", "psnr-p10:43.0"],
         )
         subset = plan.targeted(_mm(**self._FULL))
-        assert sorted(key.sidecar_key() for key in subset) == ["psnr_p10", "vmaf_median"]
+        assert sorted(key.display_name() for key in subset) == ["psnr-p10", "vmaf-median"]
 
     def test_fixed_persists_the_comparison_stat_set(self) -> None:
         """Bug guarded: fixed mode judges with no target set (the anchor is
@@ -180,8 +180,8 @@ class TestWinnerTargetedSubset:
             quality=(Decimal("18"), Decimal("18")),
         )
         subset = plan.targeted(_mm(**self._FULL))
-        assert sorted(key.sidecar_key() for key in subset) == [
-            "psnr_median", "psnr_p10", "vmaf_median", "vmaf_p10",
+        assert sorted(key.display_name() for key in subset) == [
+            "psnr-median", "psnr-p10", "vmaf-median", "vmaf-p10",
         ]
 
     def test_result_sidecar_persists_frame_count(self, tmp_path: Path) -> None:
@@ -297,7 +297,7 @@ class TestScanWinnerSidecars:
         [group] = scan.summaries
         assert group.strategy == _STRATEGY.display_name()
         assert group.chunks == 1
-        assert group.rows[0].limiter == "vmaf_min"
+        assert group.rows[0].limiter == MetricStatKey.parse("vmaf-min")
         assert group.rows[0].passed == 1
         # Passing rows record the worst-target surplus (94.5 vs target 93.0).
         assert group.rows[0].med_surplus == 1.5
@@ -333,11 +333,11 @@ class TestScanWinnerSidecars:
             chunks   = 107,
             rows     = [
                 LimiterSummaryRow(
-                    limiter="ssim_median", passed=97, missed=2,
+                    limiter="ssim-median", passed=97, missed=2,
                     med_deficit=-0.1, med_surplus=1.4, med_quality=_Decimal("18.0"),
                 ),
                 LimiterSummaryRow(
-                    limiter="ssim_p10", passed=3, missed=5,
+                    limiter="ssim-p10", passed=3, missed=5,
                     med_deficit=-0.2, med_surplus=0.9, med_quality=_Decimal("18.0"),
                 ),
             ],

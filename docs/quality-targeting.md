@@ -143,21 +143,21 @@ Winning-limiter distribution
 ----------
 ｟h265-anime+ultrafast ｠ — 107 chunks
   Limiter            pass •         miss ✘     share    med CRF
-  vmaf_median            40       6 (-0.2)     43.0%       10.0
-  vif_median             41              0     38.3%       13.0
-  vif_min                 7              0      6.5%        9.0
-  vmaf_min                6       1 (-4.7)      6.5%       10.5
-  psnr_median             4              0      3.7%       16.0
-  psnr_min                2              0      1.9%       13.0
+  vmaf-median            40       6 (-0.2)     43.0%       10.0
+  vif-median             41              0     38.3%       13.0
+  vif-min                 7              0      6.5%        9.0
+  vmaf-min                6       1 (-4.7)      6.5%       10.5
+  psnr-median             4              0      3.7%       16.0
+  psnr-min                2              0      1.9%       13.0
 ----------
 ｟h265+ultrafast ｠ — 107 chunks
   Limiter            pass •         miss ✘     share    med CRF
-  vmaf_median            39       6 (-0.2)     42.1%       10.0
-  vif_median             40              0     37.4%       13.0
-  vmaf_min                8       1 (-4.6)      8.4%       11.5
-  vif_min                 7              0      6.5%        9.0
-  psnr_median             4              0      3.7%       16.0
-  psnr_min                2              0      1.9%       13.0
+  vmaf-median            39       6 (-0.2)     42.1%       10.0
+  vif-median             40              0     37.4%       13.0
+  vmaf-min                8       1 (-4.6)      8.4%       11.5
+  vif-min                 7              0      6.5%        9.0
+  psnr-median             4              0      3.7%       16.0
+  psnr-min                2              0      1.9%       13.0
 ```
 
 Columns:
@@ -172,7 +172,7 @@ Columns:
 How to read it for tuning:
 
 - **Small deficits** (`-0.2` above) are near-misses: lowering that target by the deficit flips those chunks — the cheapest tuning lever visible in the table.
-- **Large deficits on `min` statistics while the medians pass** (the `vmaf_min` rows above: `-4.7`/`-4.6` with `vmaf_median` dominating the passes) mark content the metric structurally punishes — VMAF's grain and first-frame biases — not a tuning problem. This is also what later surfaces as the merged-output `vmaf-min` target-miss warning.
+- **Large deficits on `min` statistics while the medians pass** (the `vmaf-min` rows above: `-4.7`/`-4.6` with `vmaf-median` dominating the passes) mark content the metric structurally punishes — VMAF's grain and first-frame biases — not a tuning problem. This is also what later surfaces as the merged-output `vmaf-min` target-miss warning.
 - **Compare strategy groups**: the median-quality column shows where each strategy's quality values land under the same targets — a grain-preserving profile converging at lower CRF on `vif` rows while a plain profile binds on `vmaf` is the grain-retention trade-off made visible.
 - Most chunks are limited by vmaf and vif - those are the points to tune if you want to lower quality and resulting size.
 

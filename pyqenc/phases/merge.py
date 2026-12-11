@@ -47,12 +47,12 @@ from pyqenc.models import (
     FingerprintYaml,
     PhaseOutcome,
     QualityTarget,
+    QualityTargetYaml,
     SizedFingerprint,
     SizedFingerprintYaml,
     Strategy,
     comparison_scale,
     fingerprinter,
-    targets_as_strings,
 )
 from pyqenc.phase import (
     Artifact,
@@ -151,10 +151,11 @@ class FixedMergedOutputSidecar(_MergedSidecarBase):
 
 class SearchMergedOutputSidecar(_MergedSidecarBase):
     """Search runs: the targets basis is the mode key (targets steer the
-    search — a change re-searches and re-merges; Req 50)."""
+    search — a change re-searches and re-merges; Req 50). ``targets`` is the
+    typed set in memory, its display names on disk, in name order."""
 
     mode:    Literal["search"] = "search"
-    targets: list[str]         = Field(default_factory=list)
+    targets: list[QualityTargetYaml] = Field(default_factory=list)
 
 
 MergedOutputSidecar = FixedMergedOutputSidecar | SearchMergedOutputSidecar
@@ -273,7 +274,7 @@ class _SidecarBuilder:
             winners     = self._winners,
             frame_count = frame_count,
             metrics     = all_metrics,
-            targets     = targets_as_strings(self._plan.targets),
+            targets     = QualityTarget.in_name_order(self._plan.targets),
         )
 
     def acceptance_mismatch(
@@ -302,7 +303,7 @@ class _SidecarBuilder:
         else:
             if not isinstance(recorded, SearchMergedOutputSidecar):
                 return "mode"
-            if recorded.targets != targets_as_strings(self._plan.targets):
+            if QualityTarget.in_name_order(recorded.targets) != QualityTarget.in_name_order(self._plan.targets):
                 return "targets"
         if recorded.probe != self._probe:
             return "probe facts"
@@ -413,8 +414,8 @@ class MergePhase(Phase[MergePhaseResult]):
             kv["Quality:"] = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in strategies]
-            hard_targets = [str(t) for t in plan.targets if not t.soft]
-            soft_targets = [str(t) for t in plan.targets if t.soft]
+            hard_targets = [t.display_name() for t in plan.targets if not t.soft]
+            soft_targets = [t.display_name() for t in plan.targets if t.soft]
             if hard_targets:
                 kv["Hard targets:"] = hard_targets
             if soft_targets:
@@ -1280,7 +1281,7 @@ class MergePhase(Phase[MergePhaseResult]):
 
         if plan.fixed_quality:
             for key, value in plan.targeted(metrics_dict).items():
-                parts.append(f"{key.cli_key()}={fmt_metric_value(value)}")
+                parts.append(f"{key.display_name()}={fmt_metric_value(value)}")
             return "  ".join(parts)
 
         for target in plan.targets:
@@ -1288,7 +1289,7 @@ class MergePhase(Phase[MergePhaseResult]):
             if value is None:
                 continue
             symbol = SUCCESS_SYMBOL_MINOR if value >= target.value else FAILURE_SYMBOL_MINOR
-            parts.append(f"{target.identity.cli_key()}={fmt_metric_value(value)} {symbol}")
+            parts.append(f"{target.identity.display_name()}={fmt_metric_value(value)} {symbol}")
         return "  ".join(parts)
 
     def _log_missed_targets_warning(
@@ -1331,14 +1332,14 @@ class MergePhase(Phase[MergePhaseResult]):
                 continue
             if target.soft:
                 soft_below.append(
-                    f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
-                    f"(bar {APPROXIMATE_INDICATOR_SYMBOL}{fmt_metric_value(target.value)}, "
+                    f"{target.identity.display_name()} = {fmt_metric_value(value)} "
+                    f"(target {target.display_name()}, "
                     f"short {fmt_metric_value(target.value - value)})"
                 )
             else:
                 missed.append(
-                    f"{target.identity.cli_key()} = {fmt_metric_value(value)} "
-                    f"(target ≥ {fmt_metric_value(target.value)})"
+                    f"{target.identity.display_name()} = {fmt_metric_value(value)} "
+                    f"(target {target.display_name()})"
                 )
         if missed:
             logger.warning(

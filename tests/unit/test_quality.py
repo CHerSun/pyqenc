@@ -16,7 +16,7 @@ from pyqenc.quality_metrics import MetricStatKey, MetricType, TargetedMetrics
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
@@ -598,7 +598,7 @@ class TestScoreAttempt:
         """Missing metric key in metrics dict raises ValueError."""
         target  = self._vmaf_target(95.0)
         metrics = _tm(psnr_min=50.0)   # wrong key
-        with pytest.raises(ValueError, match="vmaf_min"):
+        with pytest.raises(ValueError, match="vmaf-min"):
             _score_attempt(metrics, [target], FUNDING)
 
     def test_missing_one_of_multiple_keys_raises(self):
@@ -607,8 +607,8 @@ class TestScoreAttempt:
             QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0),
             QualityTarget(identity=MetricStatKey.parse("psnr-median"), value=45.0),
         ]
-        metrics = _tm(vmaf_min=96.0)   # psnr_median missing
-        with pytest.raises(ValueError, match="psnr_median"):
+        metrics = _tm(vmaf_min=96.0)   # psnr-median missing
+        with pytest.raises(ValueError, match="psnr-median"):
             _score_attempt(metrics, targets, FUNDING)
 
     def test_empty_targets_returns_zero(self):
@@ -918,7 +918,7 @@ class TestScoreAttemptFunding:
 
     def test_missing_key_raises(self):
         """Funding does not relax the full-key contract."""
-        with pytest.raises(ValueError, match="vmaf_min"):
+        with pytest.raises(ValueError, match="vmaf-min"):
             _score_attempt(_tm(ssim_median=99.5), self.TARGETS, FUNDING)
 
 

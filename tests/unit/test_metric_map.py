@@ -36,18 +36,18 @@ class TestNarrowing:
         """Narrowing keeps exactly the wanted pairs' values and returns the
         targeted role."""
         full = MeasuredMetrics({
-            MetricStatKey.parse("vmaf_min"):    90.0,
-            MetricStatKey.parse("vmaf_p10"):    91.0,
-            MetricStatKey.parse("vmaf_median"): 95.5,
-            MetricStatKey.parse("ssim_min"):    0.97,
+            MetricStatKey.parse("vmaf-min"):    90.0,
+            MetricStatKey.parse("vmaf-p10"):    91.0,
+            MetricStatKey.parse("vmaf-median"): 95.5,
+            MetricStatKey.parse("ssim-min"):    0.97,
         })
         narrowed = full.narrowed_to(FIXED_COMPARISON_PAIRS)
         assert isinstance(narrowed, TargetedMetrics)
         assert set(narrowed) == {
-            MetricStatKey.parse("vmaf_p10"),
-            MetricStatKey.parse("vmaf_median"),
+            MetricStatKey.parse("vmaf-p10"),
+            MetricStatKey.parse("vmaf-median"),
         }
-        assert narrowed[MetricStatKey.parse("vmaf_median")] == 95.5
+        assert narrowed[MetricStatKey.parse("vmaf-median")] == 95.5
 
     @given(data=_MAPS_STRATEGY)
     def test_narrowed_keys_are_a_subset_of_the_full_keys(self, data: dict[MetricStatKey, float]) -> None:
@@ -74,7 +74,7 @@ class TestNarrowing:
         assert set(narrowed) == set(full)
 
     def test_empty_pair_set_narrows_to_the_empty_map(self) -> None:
-        full = MeasuredMetrics({MetricStatKey.parse("vmaf_min"): 90.0})
+        full = MeasuredMetrics({MetricStatKey.parse("vmaf-min"): 90.0})
         assert len(full.narrowed_to([])) == 0
 
 
@@ -92,7 +92,7 @@ class TestCovers:
         assert MeasuredMetrics().covers([]) is True
 
     def test_covers_missing_pair_is_false(self) -> None:
-        metrics = MeasuredMetrics({MetricStatKey.parse("vmaf_min"): 90.0})
+        metrics = MeasuredMetrics({MetricStatKey.parse("vmaf-min"): 90.0})
         assert metrics.covers([MetricStatKey.parse("vmaf-p10")]) is False
 
 
@@ -125,21 +125,21 @@ class TestMapValueSemantics:
 
     def test_mutation_is_rejected(self) -> None:
         """The map exposes no mutation surface — assignment raises."""
-        metrics = MeasuredMetrics({MetricStatKey.parse("vmaf_min"): 90.0})
+        metrics = MeasuredMetrics({MetricStatKey.parse("vmaf-min"): 90.0})
         with pytest.raises(TypeError):
-            metrics[MetricStatKey.parse("vmaf_min")] = 1.0  # ty: ignore[invalid-assignment] — rejection is the test's subject
+            metrics[MetricStatKey.parse("vmaf-min")] = 1.0  # ty: ignore[invalid-assignment] — rejection is the test's subject
 
     def test_same_role_compares_by_content(self) -> None:
-        left = TargetedMetrics({MetricStatKey.parse("vmaf_p10"): 91.0})
+        left = TargetedMetrics({MetricStatKey.parse("vmaf-p10"): 91.0})
         right = TargetedMetrics({MetricStatKey.parse("vmaf-p10"): 91.0})
         assert left == right
 
     def test_cross_role_never_equal_even_content_wise(self) -> None:
         """A full set is never equal to a targeted subset — the roles stay
         distinct to the checker."""
-        pairs = {MetricStatKey.parse("vmaf_p10"): 91.0}
+        pairs = {MetricStatKey.parse("vmaf-p10"): 91.0}
         assert MeasuredMetrics(pairs) != TargetedMetrics(pairs)  # type: ignore[comparison-overlap]
 
     def test_map_never_equals_a_plain_dict(self) -> None:
-        pairs = {MetricStatKey.parse("vmaf_p10"): 91.0}
+        pairs = {MetricStatKey.parse("vmaf-p10"): 91.0}
         assert TargetedMetrics(pairs) != pairs  # type: ignore[comparison-overlap]

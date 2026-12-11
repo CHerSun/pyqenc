@@ -24,7 +24,7 @@ from pyqenc.utils.yaml_utils import load_model, write_yaml_atomic
 
 
 def _measured(**pairs: float) -> MeasuredMetrics:
-    """Build a full measured set from sidecar-form keys (``_measured(vmaf_min=95.0)``)."""
+    """Build a full measured set from sidecar-form keys (``_measured(vmaf-min=95.0)``)."""
     return MeasuredMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 _STRATEGY_OBJ = next(
@@ -60,7 +60,7 @@ def _make_complete_pair(encoded_dir: Path, chunk_id: str = _CHUNK_ID, quality: D
     mkv     = encoded_dir / _EC.format_winner_file_name(chunk_id)
     sidecar = encoded_dir / _EC.format_winner_sidecar_name(chunk_id)
     mkv.write_bytes(b"\x00" * 512)
-    write_yaml_atomic(sidecar, {"quality": str(quality), "targets_met": True, "frame_count": 24, "metrics": {"vmaf_min": 94.5}})
+    write_yaml_atomic(sidecar, {"quality": str(quality), "targets_met": True, "frame_count": 24, "metrics": {"vmaf-min": 94.5}})
     return mkv
 
 
@@ -335,7 +335,7 @@ class TestMeasureAttemptsSeam:
         )
         sidecar = load_model(sidecar_path, AttemptSidecar)
         assert sidecar is not None
-        assert sidecar.metrics[MetricStatKey.parse("vmaf_min")] == 95.0
+        assert sidecar.metrics[MetricStatKey.parse("vmaf-min")] == 95.0
 
     def test_sidecarless_attempt_video_heals_by_remeasure(self, tmp_path: Path) -> None:
         """The upgrade path: an attempt video left by an unmeasured run (no
@@ -390,7 +390,7 @@ class TestMeasureAttemptsSeam:
 
         sidecar = load_model(attempt.with_suffix(".yaml"), AttemptSidecar)
         assert sidecar is not None
-        assert sidecar.metrics[MetricStatKey.parse("vmaf_min")] == 95.0
+        assert sidecar.metrics[MetricStatKey.parse("vmaf-min")] == 95.0
         assert (
             tmp_path / "encoded" / "test_strategy" / "chunk_001.yaml"
         ).exists()
@@ -647,7 +647,7 @@ class TestAttemptFrameCountSourcing:
         attempt.write_bytes(b"fake mkv")
         attempt.with_suffix(".yaml").write_text(
             _yaml.safe_dump({
-                "metrics": {"vmaf_min": 95.0},
+                "metrics": {"vmaf-min": 95.0},
                 "sampling": sampling,
                 "frame_count": frame_count,
                 "probe": str(fingerprinter.of_text("test-probe")),
@@ -748,7 +748,7 @@ class TestCacheHitFundedVerdict:
         attempt.write_bytes(b"fake mkv")
         attempt.with_suffix(".yaml").write_text(
             _yaml.safe_dump({
-                "metrics": {"vmaf_min": 94.5, "vmaf_median": 98.0},
+                "metrics": {"vmaf-min": 94.5, "vmaf-median": 98.0},
                 "sampling": 5,
                 "frame_count": 120,
                 "probe": str(fingerprinter.of_text("test-probe")),
@@ -865,7 +865,7 @@ class TestEffectiveSamplingThreading:
         attempt.write_bytes(b"fake mkv")
         attempt.with_suffix(".yaml").write_text(
             _yaml.safe_dump({
-                "metrics": {"vmaf_min": 95.0},
+                "metrics": {"vmaf-min": 95.0},
                 "sampling": 10,
                 "frame_count": 120,
             }),
@@ -1118,7 +1118,7 @@ class TestSuboptimalOutcome:
             tmp_path, monkeypatch,
             quality_range_override=(_D("18"), _D("18")),
             anchor_targets=[QualityTarget(identity=MetricStatKey.parse("vmaf-median"), value=91.0)],
-            winner_metrics={"vmaf_median": 80.0},
+            winner_metrics={"vmaf-median": 80.0},
             winner_targets_met=False,
         )
         assert result.outcome is PhaseOutcome.COMPLETED
@@ -1126,7 +1126,7 @@ class TestSuboptimalOutcome:
     def test_search_mode_clean_winner_stays_completed(self, tmp_path: Path, monkeypatch) -> None:
         result, _ = self._run_searched(
             tmp_path, monkeypatch, missed=False,
-            metrics={"vmaf_min": 95.0},
+            metrics={"vmaf-min": 95.0},
         )
         assert result.outcome is PhaseOutcome.COMPLETED
 
@@ -1145,7 +1145,7 @@ class TestSuboptimalOutcome:
         metrics: dict[str, float] | None = None,
     ) -> tuple[EncodingPhaseResult, dict[str, object]]:
         if metrics is None and missed:
-            metrics = {"vmaf_min": 80.0}
+            metrics = {"vmaf-min": 80.0}
         return TestEncodingPresentationTargets()._run_phase(
             tmp_path, monkeypatch,
             quality_range_override=None,
@@ -1184,7 +1184,7 @@ class TestWinningLimiterBasisLine:
         fixed: bool,
         plan_targets: list[str],
         anchor_targets: list[QualityTarget],
-        limiter_keys: list[str],
+        limiter_keys: list[MetricStatKey],
     ) -> list[str]:
         """Run EncodingPhase into full reuse and return its INFO messages.
 
@@ -1288,14 +1288,16 @@ class TestWinningLimiterBasisLine:
         return caplog.messages
 
     def test_search_run_states_configured_targets_above_table(self, tmp_path, caplog) -> None:
-        """A searched run states the configured targets above the table."""
+        """A searched run states the configured targets above the table, each in
+        its display name."""
         messages = self._run_reused_phase(
             tmp_path, caplog,
             fixed=False, plan_targets=["vmaf-min:93.0", "psnr-median:40.0"],
-            anchor_targets=[], limiter_keys=["vmaf_min", "psnr_median"],
+            anchor_targets=[],
+            limiter_keys=[MetricStatKey.parse(k) for k in ("vmaf-min", "psnr-median")],
         )
         assert "Winning-limiter distribution" in messages
-        assert "  targets: ◎  vmaf_min=93.0 · psnr_median=40.0" in messages
+        assert "  targets: ◎  vmaf-min:93.0 · psnr-median:40.0" in messages
 
     def test_fixed_run_labels_the_basis_as_anchor_targets(self, tmp_path, caplog) -> None:
         """A fixed run states the anchor targets — never the search-tuned config targets."""
@@ -1306,9 +1308,9 @@ class TestWinningLimiterBasisLine:
                 QualityTarget(identity=MetricStatKey.parse("vmaf-median"), value=91.0),
                 QualityTarget(identity=MetricStatKey.parse("vif-median"), value=84.0),
             ],
-            limiter_keys=["vmaf_median"],
+            limiter_keys=[MetricStatKey.parse("vmaf-median")],
         )
-        assert "  anchor targets: ◎  vmaf_median=91.0 · vif_median=84.0" in messages
+        assert "  anchor targets: ◎  vmaf-median:91.0 · vif-median:84.0" in messages
 
     def test_uncompared_fixed_run_renders_no_table(self, tmp_path, caplog) -> None:
         """A run with no judging basis (uncompared fixed) renders no table at all."""
@@ -1340,7 +1342,7 @@ class TestWinningLimiterBasisLine:
         """
         base = tmp_path / f"run-{uuid.uuid4().hex[:8]}"
         specs = [f"{metric}-{stat}:{value}" for metric, stat, value in targets]
-        limiter_keys = [f"{metric}_{stat}"
+        limiter_keys = [MetricStatKey.parse(f"{metric}-{stat}")
                         for metric, stat, _ in targets[:limiter_count]]
         messages = self._run_reused_phase(
             base, caplog,
@@ -1351,8 +1353,8 @@ class TestWinningLimiterBasisLine:
         basis_lines = [m for m in messages if m.startswith("  targets: ")]
         assert len(basis_lines) == 1
         assert messages.index(basis_lines[0]) == title_at + 1
-        for metric, stat, value in targets:
-            assert f"{metric}_{stat}={value:.1f}" in basis_lines[0]
+        for spec in specs:
+            assert QualityTarget.parse(spec).display_name() in basis_lines[0]
 
 
 # ---------------------------------------------------------------------------

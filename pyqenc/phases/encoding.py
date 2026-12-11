@@ -71,6 +71,8 @@ from pyqenc.quality import QualitySearch, QualityVerdict, effective_sampling
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
+    MetricStatKey,
+    MetricStatKeyYaml,
     TargetedMetrics,
     TargetedMetricsYaml,
 )
@@ -138,7 +140,7 @@ class AttemptSidecar(BaseModel):
     (Req 9a) — the next re-measure heals it.
 
     The ``metrics`` field is the full measured set (the role instance in
-    memory; canonical ``vmaf_min`` / ``ssim_median`` string keys on disk).
+    memory; ``vmaf-min`` / ``ssim-median`` display-name keys on disk).
 
     The attempt's output resolution is deliberately NOT a field: it is
     derivable (source dimensions − crop, by construction of the crop
@@ -233,16 +235,27 @@ class LimiterSummaryRow(BaseModel):
     Purely presentational data for ``encoding.yaml`` — rebuilt from the
     winner sidecars on every concluded encoding pass, shown verbatim on
     fully-reused runs.
+
+    Attributes:
+        limiter:          The worst target's identity of the row's chunks (the
+                          typed pair in memory, its display name on disk).
+        passed:           Chunks strictly passing.
+        missed:           Chunks missing.
+        funded:           Winners passing via soft-target funding.
+        med_deficit:      Median deficit among the misses.
+        med_surplus:      Median surplus among the passes (worst-target surplus).
+        med_fund_deficit: Median shortfall among the funded (worst-target deficit).
+        med_quality:      Median winning quality of the row's chunks.
     """
 
-    limiter:     str                 # "<metric>_<statistic>" of the worst target
-    passed:      int
-    missed:      int
-    funded:      int                 = 0    # winners passing via soft-target funding
-    med_deficit: float | None        = None  # median deficit among the misses
-    med_surplus: float | None        = None  # median surplus among the passes (worst-target surplus)
-    med_fund_deficit: float | None   = None  # median shortfall among the funded (worst-target deficit)
-    med_quality: DecimalYaml         # median winning quality of the row's chunks
+    limiter:          MetricStatKeyYaml
+    passed:           int
+    missed:           int
+    funded:           int          = 0
+    med_deficit:      float | None = None
+    med_surplus:      float | None = None
+    med_fund_deficit: float | None = None
+    med_quality:      DecimalYaml
 
 
 class LimiterSummary(BaseModel):
@@ -1459,7 +1472,7 @@ class ChunkEncoder:
                 QualitySearch.find_worst_target(search.best_metrics, quality_targets)
                 if search.best_metrics else None
             )
-            limited_by = worst[0].identity.sidecar_key() if worst is not None else None
+            limited_by = worst[0].identity if worst is not None else None
             winner_verdict = (
                 QualitySearch.verdict(search.best_metrics, quality_targets, self._plan.funding)
                 if search.best_metrics is not None else QualityVerdict.MISS
@@ -1837,7 +1850,7 @@ def _scan_winner_sidecars(
     if not encoded_chunks:
         return _WinnerScan(summaries=None, frames_known=True, frames={})
 
-    tallies:     dict[str, dict[str, _LimiterTally]] = {}
+    tallies:     dict[str, dict[MetricStatKey, _LimiterTally]] = {}
     frames:      dict[str, list[tuple[str, int]]]    = {}
     frames_known = True
 
@@ -1870,7 +1883,7 @@ def _scan_winner_sidecars(
             if worst is None:
                 continue
             tally = tallies.setdefault(strategy_name, {}).setdefault(
-                worst[0].identity.sidecar_key(), _LimiterTally(),
+                worst[0].identity, _LimiterTally(),
             )
             tally.qualities.append(sidecar.quality)
             if verdict is QualityVerdict.FUNDED:
@@ -1908,7 +1921,7 @@ def _scan_winner_sidecars(
                         )
                         for key, t in sorted(
                             rows_map.items(),
-                            key=lambda kv: (-kv[1].passed - kv[1].missed - kv[1].funded, kv[0]),
+                            key=lambda kv: (-kv[1].passed - kv[1].missed - kv[1].funded, kv[0].display_name()),
                         )
                     ],
                 ))
@@ -2020,8 +2033,8 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             kv["Quality:"]    = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in strategies]
-            hard_targets = [str(t) for t in plan.targets if not t.soft]
-            soft_targets = [str(t) for t in plan.targets if t.soft]
+            hard_targets = [t.display_name() for t in plan.targets if not t.soft]
+            soft_targets = [t.display_name() for t in plan.targets if t.soft]
             if hard_targets:
                 kv["Hard targets:"] = hard_targets
             if soft_targets:
@@ -2059,9 +2072,9 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         """Emit the winning-limiter distribution table at INFO.
 
         The basis line above the table states the absolutes the surplus /
-        deficit cells read against, in sidecar-key spelling — labeled
-        ``anchor targets`` on fixed runs, ``targets`` on searched runs,
-        and led by the anchor glyph like the comparison tables' basis
+        deficit cells read against, each target in its display name —
+        labeled ``anchor targets`` on fixed runs, ``targets`` on searched
+        runs, and led by the anchor glyph like the comparison tables' basis
         lines.
 
         Args:
@@ -2082,9 +2095,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         logger.info(
             "  %s: %s  %s",
             basis, ANCHOR_GLYPH,
-            CONVENTION_SEPARATOR.join(
-                f"{t.identity.sidecar_key()}{'~' if t.soft else ''}={t.value:.1f}" for t in targets
-            ),
+            CONVENTION_SEPARATOR.join(t.display_name() for t in targets),
         )
         for summary in summaries:
             # The median-quality column is labeled with the group strategy's
@@ -2116,7 +2127,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
                     if summary.chunks else 0.0
                 )
                 logger.info(
-                    f"  {row.limiter:<{LIMIT_WIDTH}}   {pass_cell:>{PASS_WIDTH}}   "
+                    f"  {row.limiter.display_name():<{LIMIT_WIDTH}}   {pass_cell:>{PASS_WIDTH}}   "
                     f"{fund_cell:>{FUND_WIDTH}}   {miss_cell:>{MISS_WIDTH}}   "
                     f"{share:>{SHARE_WIDTH - 1}.1f}%   {row.med_quality:{QUALITY_WIDTH}.1f}"
                 )
