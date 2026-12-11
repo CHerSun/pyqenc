@@ -661,28 +661,49 @@ class QualityTarget(BaseModel):
                 f"(e.g., 'vmaf-min:95')"
             ) from e
 
-    def __str__(self) -> str:
-        relation = "≈" if self.soft else "≥"
-        return f"{self.identity.cli_key()}{relation}{self.value}"
+    def display_name(self) -> str:
+        """Display name — the target as typed (``'vmaf-min:95'``, ``'vmaf-p10:~96.5'``).
+
+        The single spelling of a target: logged verbatim, persisted in
+        sidecars, and read back by :meth:`parse`. A soft target carries the
+        ``~`` marker on its value.
+        """
+        return f"{self.identity.display_name()}:{'~' if self.soft else ''}{self.value}"
+
+    @staticmethod
+    def in_name_order(targets: Iterable[QualityTarget]) -> list[QualityTarget]:
+        """The targets sorted by display name — the order-independent list form.
+
+        Sidecars persist a target set in this order and acceptance compares
+        a recorded set against the current one through it, so two runs with
+        the same targets in different config order never read as a change.
+
+        Args:
+            targets: Quality targets (e.g. from an :class:`EncodingPlan`).
+
+        Returns:
+            The targets sorted by :meth:`display_name`.
+        """
+        return sorted(targets, key=lambda target: target.display_name())
 
 
-def targets_as_strings(targets: list[QualityTarget]) -> list[str]:
-    """Serialise quality targets to ``"metric-statistic:value"`` strings.
+def _parse_quality_target(raw: object) -> object:
+    """BeforeValidator for :data:`QualityTargetYaml`."""
+    return QualityTarget.parse(raw) if isinstance(raw, str) else raw
 
-    The canonical persisted form of a target set (``optimization.yaml``,
-    ``merge.yaml``): sorted so the list is order-independent — two runs with
-    the same targets in different config order serialise identically. A soft
-    target serialises with the ``~`` marker on its value.
 
-    Args:
-        targets: Quality targets from an :class:`EncodingPlan`.
+def _dump_quality_target(target: QualityTarget) -> str:
+    """PlainSerializer for :data:`QualityTargetYaml`."""
+    return target.display_name()
 
-    Returns:
-        Sorted list of strings like ``["vmaf-min:~93.0"]``.
-    """
-    return sorted(
-        f"{t.identity.cli_key()}:{'~' if t.soft else ''}{t.value}" for t in targets
-    )
+
+QualityTargetYaml = Annotated[
+    QualityTarget,
+    BeforeValidator(_parse_quality_target),
+    PlainSerializer(_dump_quality_target),
+]
+"""A quality target as a pydantic field: the typed target in memory, its
+display name on disk."""
 
 
 FundingScale = Annotated[float, Field(gt=0.0)]

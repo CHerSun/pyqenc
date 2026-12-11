@@ -649,7 +649,7 @@ def _cmd_pipeline(args: argparse.Namespace) -> int:
                 + (f"x{plan.scale.height}" if plan.scale.height is not None else "")
             ) if plan.scale is not None else "none",
             "Strategies:":     strategy_display,
-            "Targets:":        ", ".join(str(t) for t in plan.targets),
+            "Targets:":        ", ".join(t.display_name() for t in plan.targets),
             "Work mode:":      "DRY-RUN (no changes will be made)" if not execute else "EXECUTE",
         })
 

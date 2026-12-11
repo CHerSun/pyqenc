@@ -63,7 +63,7 @@ class MeasureSidecar(BaseModel):
     the frame subsampling factor, and per-metric statistics.
 
     The ``metrics`` field is the full measured set (the role instance in
-    memory; canonical ``vmaf_min`` / ``ssim_median`` string keys on disk,
+    memory; ``vmaf-min`` / ``ssim-median`` display-name keys on disk,
     all ten statistics). The YAML key for the sampling factor is ``sampling``.
     """
 
@@ -942,7 +942,7 @@ def _log_measure_summary(distorted: list[DistortedMeasureResult]) -> None:
 
     # Header
     metric_headers = "   ".join(
-        f"{mt.value.upper()[:METRIC_WIDTH - len(range_suffix)]}{range_suffix}".rjust(METRIC_WIDTH)
+        f"{mt.info.name[:METRIC_WIDTH - len(range_suffix)]}{range_suffix}".rjust(METRIC_WIDTH)
         for mt in all_metric_types
     )
     header = f"{'Distorted':<{STEM_WIDTH}}   {'Size (MB)':>{SIZE_WIDTH}}   {metric_headers}"

@@ -7,7 +7,7 @@ parses its own measurement output into plain per-frame floats — pandas and
 the shared quantile step stay in the measurer). The module imports nothing
 from ``pyqenc.models`` or ``pyqenc.quality`` — the quality target and the
 sidecars embed these types, so the dependency direction is one-way
-(everything imports this, this imports nothing of ours).
+(everything imports this; this imports only the filesystem sanitizer).
 """
 # CHerSun 2026
 
@@ -25,6 +25,8 @@ from typing import (
 
 from pydantic import BeforeValidator, PlainSerializer
 lazy import pandas as pd
+
+from pyqenc.utils.naming import sanitize_filesystem_text
 
 # ---------------------------------------------------------------------------
 # Metric descriptor
@@ -360,9 +362,11 @@ class _VifMetricInfo(MetricInfo):
 class MetricType(Enum):
     """Supported video quality metrics.
 
-    Each member's ``.value`` is the lowercase string id used in filenames,
-    dict keys, and ffmpeg filter names.  Use ``.info`` to access the full
-    ``MetricInfo`` descriptor for normalization, display, and quality search.
+    Each member's ``.value`` is the lowercase token behind every name
+    composed from a metric — the display name, the filesystem-safe log file
+    names, ffmpeg filter names, and metric-statistic names.  Use ``.info`` to
+    access the full ``MetricInfo`` descriptor for normalization, display,
+    and quality search.
     """
 
     VMAF = "vmaf"
@@ -374,6 +378,22 @@ class MetricType(Enum):
     def info(self) -> MetricInfo:
         """Return the ``MetricInfo`` descriptor for this metric type."""
         return _METRIC_INFO[self]
+
+    def display_name(self) -> str:
+        """Display name — the metric's token (``'vmaf'``).
+
+        The single generator; the safe form is :meth:`safe_name`.
+        """
+        return self.value
+
+    def safe_name(self) -> str:
+        """Filesystem-safe name — passthrough sanitize (the token is literal).
+
+        Uniform pair with :meth:`display_name` (methods, like every named
+        element): consumers touching the filesystem always take the safe
+        name, no per-type thinking.
+        """
+        return sanitize_filesystem_text(self.display_name())
 
 
 _METRIC_INFO: dict[MetricType, MetricInfo] = {
@@ -460,11 +480,11 @@ _METRIC_INFO: dict[MetricType, MetricInfo] = {
 class StatisticType(Enum):
     """The closed set of measured statistics.
 
-    Member values are the canonical sidecar tokens — the single spelling
-    inside ``{metric}_{statistic}`` keys. The display vocabulary (the plot
-    labels: ``Min, 5%, 10%, …, 95%, Max, Std``) lives on :attr:`display`.
-    Declaration order is the closed set's order (headers list a metric's
-    compared statistics in it).
+    Member values are the statistic tokens — the single spelling inside
+    metric-statistic names (``vmaf-min``). The chart vocabulary (the plot
+    and table labels: ``Min, 5%, 10%, …, 95%, Max, Std``) lives on
+    :attr:`display`. Declaration order is the closed set's order (headers
+    list a metric's compared statistics in it).
     """
 
     MIN    = "min"
@@ -480,8 +500,12 @@ class StatisticType(Enum):
 
     @property
     def display(self) -> str:
-        """The plot-vocabulary label: percentiles as percents, min/max/std as words."""
+        """The chart label: percentiles as percents, min/max/std as words."""
         return _STATISTIC_DISPLAY[self]
+
+    def display_name(self) -> str:
+        """Display name — the statistic's token (``'median'``)."""
+        return self.value
 
 
 _STATISTIC_DISPLAY: dict[StatisticType, str] = {
@@ -506,13 +530,12 @@ _STATISTIC_ALIASES: dict[str, str] = {
 class MetricStatKey:
     """The identity of one measured value: a metric paired with a statistic.
 
-    The single naming authority for metric-statistic keys: ``sidecar_key``
-    is THE canonical persistence form (``vmaf_median``), ``cli_key`` is THE
-    CLI/config form (``vmaf-min`` — the dash-separated target vocabulary),
-    ``display`` is THE display form (``VMAF 50%``), and ``parse`` accepts
-    the tolerant input vocabulary (dash or underscore separators, the
-    ``med`` alias, case-insensitive). Frozen and hashable — usable directly
-    as the key of measured-metrics maps.
+    The single naming authority for metric-statistic names: ``display_name``
+    is THE name (``vmaf-min``) — logged, persisted, and used as a dict key
+    in one strict spelling, composed from the two levels' display names.
+    ``parse`` is its tolerant inverse for external input (dash or underscore
+    separators, the ``med`` alias, case-insensitive). Frozen and hashable —
+    usable directly as the key of measured-metrics maps.
 
     Attributes:
         metric:    The measured metric.
@@ -522,17 +545,9 @@ class MetricStatKey:
     metric:    MetricType
     statistic: StatisticType
 
-    def sidecar_key(self) -> str:
-        """Return the canonical persistence form, e.g. ``vmaf_median``."""
-        return f"{self.metric.value}_{self.statistic.value}"
-
-    def cli_key(self) -> str:
-        """Return the CLI/config form, e.g. ``vmaf-min`` (the dash separator)."""
-        return f"{self.metric.value}-{self.statistic.value}"
-
-    def display(self) -> str:
-        """Return the display form, e.g. ``VMAF 50%`` (plot vocabulary)."""
-        return f"{self.metric.info.name} {self.statistic.display}"
+    def display_name(self) -> str:
+        """Return the display name, e.g. ``vmaf-min``."""
+        return f"{self.metric.display_name()}-{self.statistic.display_name()}"
 
     @classmethod
     def parse(cls, text: str) -> MetricStatKey:
@@ -680,7 +695,7 @@ class TargetedMetrics(MetricMap):
 
 
 # ---------------------------------------------------------------------------
-# Pydantic boundary aliases (typed maps in memory, canonical strings on disk)
+# Pydantic boundary aliases (typed in memory, display names on disk)
 # ---------------------------------------------------------------------------
 
 def _wrap_role(raw: object, role: type[MetricMap]) -> object:
@@ -706,8 +721,8 @@ def _parse_targeted_metrics(raw: object) -> object:
 
 
 def _dump_metric_map(mapping: Mapping[MetricStatKey, float]) -> dict[str, float]:
-    """PlainSerializer shared by both roles: typed keys become canonical strings."""
-    return {key.sidecar_key(): value for key, value in mapping.items()}
+    """PlainSerializer shared by both roles: typed keys become their display names."""
+    return {key.display_name(): value for key, value in mapping.items()}
 
 
 MeasuredMetricsYaml = Annotated[
@@ -716,7 +731,7 @@ MeasuredMetricsYaml = Annotated[
     PlainSerializer(_dump_metric_map),
 ]
 """The full measured set as a pydantic field: the role instance in memory,
-canonical ``vmaf_median`` string keys on disk."""
+``vmaf-median`` display-name keys on disk."""
 
 TargetedMetricsYaml = Annotated[
     TargetedMetrics,
@@ -724,7 +739,26 @@ TargetedMetricsYaml = Annotated[
     PlainSerializer(_dump_metric_map),
 ]
 """The targeted subset as a pydantic field: the role instance in memory,
-canonical ``vmaf_median`` string keys on disk (both roles dump identically)."""
+``vmaf-median`` display-name keys on disk (both roles dump identically)."""
+
+
+def _parse_metric_stat_key(raw: object) -> object:
+    """BeforeValidator for :data:`MetricStatKeyYaml`."""
+    return MetricStatKey.parse(raw) if isinstance(raw, str) else raw
+
+
+def _dump_metric_stat_key(key: MetricStatKey) -> str:
+    """PlainSerializer for :data:`MetricStatKeyYaml`."""
+    return key.display_name()
+
+
+MetricStatKeyYaml = Annotated[
+    MetricStatKey,
+    BeforeValidator(_parse_metric_stat_key),
+    PlainSerializer(_dump_metric_stat_key),
+]
+"""A metric-statistic pair as a pydantic field: the typed key in memory, its
+display name on disk."""
 
 
 # ---------------------------------------------------------------------------

@@ -312,8 +312,8 @@ class TestWriteSidecar:
         assert data["sampling"] == 5
         assert "distorted_duration_seconds" not in data  # None → omitted (exclude_none)
         assert data["crop_params"] == {"top": 10, "bottom": 20, "left": 0, "right": 0}
-        # metrics are flat: vmaf_min, vmaf_median, etc.
-        assert f"{MetricType.VMAF.value}_min" in data["metrics"]
+        # metrics are flat, keyed by each pair's display name (vmaf-min, vmaf-median, …)
+        assert MetricStatKey(MetricType.VMAF, StatisticType.MIN).display_name() in data["metrics"]
 
 
 # ---------------------------------------------------------------------------

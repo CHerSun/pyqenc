@@ -25,7 +25,7 @@ _PLAN = load_app_config(default_only=True).build_encoding_plan(
 
 
 def _tm(**pairs: float) -> TargetedMetrics:
-    """Build a targeted map from sidecar-form keys (``_tm(vmaf_min=96.0)``)."""
+    """Build a targeted map from sidecar-form keys (``_tm(vmaf-min=96.0)``)."""
     return TargetedMetrics({MetricStatKey.parse(key): value for key, value in pairs.items()})
 
 
@@ -221,7 +221,7 @@ class TestEncodeChunkQualitySearchIntegration:
             file_size_bytes = 8,
         )
 
-        # Sidecar with vmaf_min within acceptance_delta → early acceptance on first record().
+        # Sidecar with vmaf-min within acceptance_delta → early acceptance on first record().
         from pyqenc.quality_metrics import MetricType
         vmaf_delta = MetricType.VMAF.info.acceptance_delta
         fake_sidecar = {

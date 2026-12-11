@@ -78,7 +78,7 @@ def fmt_metric_summary(
         ``•`` for the bottleneck (least surplus on pass),
         ``✘`` for the worst deficit (on miss),
         `` `` (space) for all others — keeping columns aligned across log lines.
-        Example: ``"psnr_min=41.8✘ ssim_min=97.8  vmaf_min=95.9 "``
+        Example: ``"psnr-min=41.8✘ ssim-min=97.8  vmaf-min=95.9 "``
     """
 
     parts: list[str] = []
@@ -87,7 +87,7 @@ def fmt_metric_summary(
             symbol = NEUTRAL_INDICATOR_SYMBOL if worst_passed else FAILURE_SYMBOL_MINOR
         else:
             symbol = " "
-        parts.append(f"{key.sidecar_key()}={fmt_metric_value(value)}{symbol}")
+        parts.append(f"{key.display_name()}={fmt_metric_value(value)}{symbol}")
     return " ".join(parts).strip()
 
 def emit_phase_banner(name: str, log: logging.Logger) -> None:
@@ -209,7 +209,7 @@ def fmt_chunk_attempt_start(strategy: str, chunk_id: str, attempt: int, quality:
 def fmt_chunk_attempt_result(strategy: str, chunk_id: str, attempt: int, msg: str, use_visual_hash: bool = True) -> str:
     return fmt_chunk(strategy, chunk_id, f"attempt #{attempt}: {msg}", use_visual_hash)
 
-def fmt_chunk_final(strategy: str, chunk_id: str, quality: Decimal, attempts: int, quality_label: str = "CRF", use_visual_hash: bool = True, quality_padding: int = 4, limited_by: str | None = None, status: str | None = None) -> str:
+def fmt_chunk_final(strategy: str, chunk_id: str, quality: Decimal, attempts: int, quality_label: str = "CRF", use_visual_hash: bool = True, quality_padding: int = 4, limited_by: MetricStatKey | None = None, status: str | None = None) -> str:
     """The per-chunk acceptance line — success, miss, or exhaustion.
 
     The single shape for every accepted winner: ``{status} with {label} {q}
@@ -222,7 +222,7 @@ def fmt_chunk_final(strategy: str, chunk_id: str, quality: Decimal, attempts: in
     in severity.
     """
     status_text = status if status is not None else f"success {SUCCESS_SYMBOL_MAJOR}"
-    limit_note = f" — limited by {limited_by}" if limited_by is not None else ""
+    limit_note = f" — limited by {limited_by.display_name()}" if limited_by is not None else ""
     return fmt_chunk(strategy, chunk_id, f"{status_text} with {quality_label} {str(quality).rjust(quality_padding)} after {attempts} attempts{limit_note}", use_visual_hash)
 
 def fmt_key_value_table(kv_to_show: Mapping[str, object]) -> None:

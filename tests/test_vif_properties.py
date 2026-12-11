@@ -262,7 +262,7 @@ def test_metric_pipeline_vif_normalized(tmp_path: Path, frame_values: list[float
     ]})})
     for statistic in StatisticType:
         key   = MetricStatKey(MetricType.VIF, statistic)
-        assert key in result, f"missing measured statistic {key.sidecar_key()}"
+        assert key in result, f"missing measured statistic {key.display_name()}"
         value = result[key]
         if statistic is StatisticType.STD and math.isnan(value):
             continue

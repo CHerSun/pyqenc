@@ -865,10 +865,10 @@ class QualityMeasurer:
         # Build artifact paths — .tmp files stay as-is, no rename. VIF is
         # embedded in the VMAF JSON (feature=name=vif), so vif_log shares the
         # vmaf_json path.
-        vmaf_tmp = output_dir / f"{tmp_prefix}{MetricType.VMAF.value}.tmp"
+        vmaf_tmp = output_dir / f"{tmp_prefix}{MetricType.VMAF.safe_name()}.tmp"
         artifacts = QualityLogs(
-            psnr_log  = output_dir / f"{tmp_prefix}{MetricType.PSNR.value}.tmp",
-            ssim_log  = output_dir / f"{tmp_prefix}{MetricType.SSIM.value}.tmp",
+            psnr_log  = output_dir / f"{tmp_prefix}{MetricType.PSNR.safe_name()}.tmp",
+            ssim_log  = output_dir / f"{tmp_prefix}{MetricType.SSIM.safe_name()}.tmp",
             vmaf_json = vmaf_tmp,
             vif_log   = vmaf_tmp,
             plot      = None,

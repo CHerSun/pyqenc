@@ -4,19 +4,21 @@
 from decimal import Decimal
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import BaseModel, Field, ValidationError
 
 from pyqenc.models import (
     CodecConfig,
     CropParams,
     QualityTarget,
+    QualityTargetYaml,
     Resolution,
     Strategy,
     join_filter_chain,
-    targets_as_strings,
 )
-from pyqenc.quality_metrics import MetricStatKey
+from pyqenc.quality_metrics import MetricStatKey, MetricType, StatisticType
 
 
 class TestQualityTarget:
@@ -66,21 +68,92 @@ class TestQualityTarget:
         assert (soft.value, soft.soft) == (95.0, True)
         assert (hard.value, hard.soft) == (95.0, False)
 
-    def test_soft_marker_round_trips_through_serialization(self):
-        """targets_as_strings re-emits the ~ marker and reparses identically.
+    def test_soft_marker_round_trips_through_the_display_name(self):
+        """The display name re-emits the ~ marker and reparses identically.
 
-        The persisted form feeds plan fingerprints — a lost marker would
-        reuse stale outputs judged under the wrong strictness.
+        The persisted form feeds acceptance — a lost marker would reuse stale
+        outputs judged under the wrong strictness (spec 2026-12-08
+        soft-target-funding).
         """
         targets = [QualityTarget.parse("ssim-med:98.5"), QualityTarget.parse("vmaf-min:~92.7")]
-        strings = targets_as_strings(targets)
-        assert "vmaf-min:~92.7" in strings
-        assert [QualityTarget.parse(s) for s in strings] == targets
+        assert [t.display_name() for t in targets] == ["ssim-median:98.5", "vmaf-min:~92.7"]
+        assert [QualityTarget.parse(t.display_name()) for t in targets] == targets
+
+    @given(
+        metric=st.sampled_from(MetricType),
+        statistic=st.sampled_from(StatisticType),
+        value=st.floats(allow_nan=False, allow_infinity=False, width=32),
+        soft=st.booleans(),
+    )
+    def test_display_name_round_trips_through_parse(self, metric, statistic, value, soft):
+        """Every target's display name is accepted back by parse unchanged —
+        one spelling is typed, printed, and persisted."""
+        target = QualityTarget(identity=MetricStatKey(metric, statistic), value=value, soft=soft)
+        assert QualityTarget.parse(target.display_name()) == target
 
     def test_parse_invalid_soft_value(self):
         """A ~ marker with a non-numeric value raises the format error."""
         with pytest.raises(ValueError, match="Invalid quality target format"):
             QualityTarget.parse("vmaf-min:~ninety")
+
+
+class TestQualityTargetOrder:
+    """The order-independent list form sidecars and acceptance go through."""
+
+    @given(order=st.permutations([0, 1, 2, 3, 4]))
+    def test_name_order_is_independent_of_input_order(self, order):
+        """Any config order of one target set yields the same ordered list, so
+        two runs differing only in target order never read as a target change."""
+        targets = [QualityTarget.parse(s) for s in (
+            "vmaf-min:~92.7", "psnr-med:46.4", "vmaf-p10:95.3", "ssim-min:98.4", "vif-med:95.7",
+        )]
+        reordered = [targets[i] for i in order]
+        assert QualityTarget.in_name_order(reordered) == QualityTarget.in_name_order(targets)
+
+    def test_name_order_separates_different_target_sets(self):
+        """A changed bar or softness is a different ordered list — acceptance
+        must see it as a target change."""
+        current  = [QualityTarget.parse("vmaf-min:~92.7"), QualityTarget.parse("psnr-med:46.4")]
+        retuned  = [QualityTarget.parse("vmaf-min:~92.7"), QualityTarget.parse("psnr-med:47.0")]
+        hardened = [QualityTarget.parse("vmaf-min:92.7"), QualityTarget.parse("psnr-med:46.4")]
+        ordered  = QualityTarget.in_name_order(current)
+        assert ordered != QualityTarget.in_name_order(retuned)
+        assert ordered != QualityTarget.in_name_order(hardened)
+
+
+class _TargetsProbe(BaseModel):
+    """Minimal model exercising the target alias on a pydantic field."""
+
+    targets: list[QualityTargetYaml] = Field(default_factory=list)
+
+
+class TestQualityTargetYaml:
+    """The pydantic target alias: the typed target in memory, its display name
+    on disk."""
+
+    def test_save_load_round_trip(self):
+        """A yaml dump→load cycle gives back the same typed targets — the soft
+        marker survives persistence (spec 2026-12-08 soft-target-funding Req 2)."""
+        probe = _TargetsProbe(targets=QualityTarget.in_name_order([
+            QualityTarget.parse("ssim-med:98.5"), QualityTarget.parse("vmaf-min:~92.7"),
+        ]))
+        reloaded = _TargetsProbe.model_validate(yaml.safe_load(yaml.safe_dump(probe.model_dump())))
+        assert reloaded == probe
+        assert all(isinstance(t, QualityTarget) for t in reloaded.targets)
+
+    def test_alternate_spellings_load_as_the_same_targets(self):
+        """Older files and alias spellings (underscore, ``med``, case) load as
+        the same targets, so acceptance compares targets, not text."""
+        probe = _TargetsProbe.model_validate({"targets": ["psnr_med:48.6", "VMAF-P10:~96.5"]})
+        assert probe.targets == [
+            QualityTarget.parse("psnr-med:48.6"), QualityTarget.parse("vmaf-p10:~96.5"),
+        ]
+
+    @pytest.mark.parametrize("bad", ["vmaf-min", "vmaf-p99:95", "vmaf-min:~ninety"])
+    def test_invalid_target_fails_validation(self, bad):
+        """An unparsable target string fails pydantic validation."""
+        with pytest.raises(ValidationError):
+            _TargetsProbe.model_validate({"targets": [bad]})
 
 
 class TestCropParams:

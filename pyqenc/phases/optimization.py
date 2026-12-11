@@ -44,12 +44,12 @@ from pyqenc.models import (
     FingerprintYaml,
     PhaseOutcome,
     QualityTarget,
+    QualityTargetYaml,
     ResolvedScale,
     SizedFingerprint,
     SizedFingerprintYaml,
     Strategy,
     fingerprinter,
-    targets_as_strings,
 )
 from pyqenc.phase import (
     Artifact,
@@ -123,7 +123,7 @@ class SearchOptimizationSidecar(_OptimizationSidecarBase):
     """The search variant: the quality-target set is the mode key."""
 
     mode:    Literal["search"] = "search"
-    targets: list[str]         = Field(default_factory=list)
+    targets: list[QualityTargetYaml] = Field(default_factory=list)
 
 
 class FixedOptimizationSidecar(_OptimizationSidecarBase):
@@ -202,7 +202,7 @@ def current_optimization_sidecar(
         sampling    = sampling,
         test_chunks = test_chunks,
         summary     = summary,
-        targets     = targets_as_strings(plan.targets),
+        targets     = QualityTarget.in_name_order(plan.targets),
     )
 
 
@@ -442,8 +442,8 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
             kv["Quality:"]    = [f"{strategy.codec.quality_label}={strategy.codec.quality_range[0]} for {strategy.display_name()}" for strategy in plan.strategies]
         else:
             kv["Strategies:"] = [s.display_name() for s in plan.strategies]
-            hard_targets = [str(t) for t in plan.targets if not t.soft]
-            soft_targets = [str(t) for t in plan.targets if t.soft]
+            hard_targets = [t.display_name() for t in plan.targets if not t.soft]
+            soft_targets = [t.display_name() for t in plan.targets if t.soft]
             if hard_targets:
                 kv["Hard targets:"] = hard_targets
             if soft_targets:
@@ -747,7 +747,8 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
             persisted.mode == "search"
             and current.mode == "search"
             and persisted.targets
-            and persisted.targets != current.targets
+            and QualityTarget.in_name_order(persisted.targets)
+            != QualityTarget.in_name_order(current.targets)
         ):
             reasons.append("quality targets changed")
         if (

@@ -708,7 +708,7 @@ class TestMergedVideoPayload:
             source_stem="source", strategy=_strategy(),
             output_path=LongPath("D:/w/merged/source h265-aq+slow.mkv"),
             frame_count=142_932,
-            metrics={"vmaf_min": 95.9},
+            metrics={"vmaf-min": 95.9},
             plot_path=LongPath("D:/w/merged/source h265-aq+slow.png"),
         )
         assert MergedVideo.model_validate(mv.model_dump(exclude_none=True)) == mv
