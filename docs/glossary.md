@@ -132,7 +132,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   file — nothing is cut out of the source; its attempts encode the window
   straight from it. Its **chunk id** is the window spelled as two times
   (`00꞉00꞉05․756-00꞉00꞉15․182`, shown with `:` and `.` in the display form)
-  and names every attempt and winner file of the chunk.
+  and names every attempt and winner file of the chunk. Prose calls a chunk
+  a *scene* — the README's "split into scenes", the config's
+  `min_scene_length`.
 - **content scoring** — the producer of the splitter's input, the per-frame
   **content-score trace**: one decode, PySceneDetect used purely as a scorer
   via its stats manager (its cut logic and threshold play no role).
