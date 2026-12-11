@@ -1405,7 +1405,17 @@ See also 18.
 
 ---
 
-## Last known = 198
+## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
+
+Found 2026-12-11 with the hard-targets-only budget (198): the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
+
+Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
+
+See also 198.
+
+---
+
+## Last known = 199
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
