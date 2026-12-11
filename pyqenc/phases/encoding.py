@@ -1040,19 +1040,6 @@ class ChunkEncoder:
                                     "Intermediate cleanup: could not delete %s: %s",
                                     related.name, exc,
                                 )
-                    # Also remove the per-attempt metrics subfolder if present
-                    metrics_dir = encoding_dir / attempt_file.stem
-                    if metrics_dir.is_dir():
-                        try:
-                            shutil.rmtree(metrics_dir)
-                            logger.debug(
-                                "Intermediate cleanup: deleted metrics dir %s", metrics_dir.name,
-                            )
-                        except OSError as exc:
-                            logger.warning(
-                                "Intermediate cleanup: could not delete metrics dir %s: %s",
-                                metrics_dir.name, exc,
-                            )
 
     def _encode_with_ffmpeg(
         self,
@@ -1402,10 +1389,11 @@ class ChunkEncoder:
                             chunk.start_timestamp, chunk.end_timestamp,
                         )
 
-            # Measure quality — raw metric logs/stats go into a per-attempt subfolder;
-            # the plot and YAML sidecar stay next to the .mkv. The measure_attempts
-            # seam off-path (TODO §83) skips measurement entirely: no metrics, no
-            # verdict — single-point domains accept the attempt unconditionally.
+            # Measure quality — raw metric logs are transient .tmp files beside the
+            # .mkv, deleted once parsed; the plot and YAML sidecar stay next to the
+            # .mkv. The measure_attempts seam off-path (TODO §83) skips measurement
+            # entirely: no metrics, no verdict — single-point domains accept the
+            # attempt unconditionally.
             if self._measure_attempts:
                 with self._collector.time(self._metric_prefix, APP_METRIC_KEY_MEASURE):
                     ref_scale, _attempt_scale = comparison_scale(self._scale)
