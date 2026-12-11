@@ -1344,13 +1344,25 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 Found 2026-12-11 while diagnosing a flaky property test of the verdict (the monotonicity test in `tests/test_quality_search_properties.py`, since removed).
 
-**The verdict.** `_judge_attempt` (`pyqenc/quality.py`) requires every hard target to pass and the cost (the worst soft shortfall, normalized) not to exceed the budget — and the budget is the smallest voucher among the passing targets (`_FUNDING_BUDGET = "min"`, a developer constant; the spec's design text says the mean). A soft target that has just crossed its bar contributes a near-zero voucher, which collapses the budget and starves the other soft miss. A strictly better measurement is then judged worse:
+The evidence is of two kinds and says which: constructed values fed to the real verdict and to the real search (no encode involved), and the real verdict replayed over the measured attempts of the preserved attempt farm (its location is in the untracked `environment.md`).
+
+**The verdict.** `_judge_attempt` (`pyqenc/quality.py`) requires every hard target to pass and the cost (the worst soft shortfall, normalized) not to exceed the budget — and the budget is the smallest voucher among the passing targets (`_FUNDING_BUDGET = "min"`, a developer constant; the spec's design text says the mean). A soft target that has just crossed its bar contributes a near-zero voucher, which collapses the budget and starves the other soft miss. A strictly better measurement is then judged worse. Constructed examples, judged by the real verdict:
 
 - shipped `high-forgiving` profile, bundled funding policy, the nine hard targets equal and above their bars in both: `vmaf-p10` 95.20 → 95.40 and `vmaf-min` 91.70 → 91.80 flips `FUNDED` to `MISS`;
 - one hard and two soft targets, every metric improved (`psnr-med` 50.0 → 50.5, `ssim-med` 98.0 → 98.2, `vmaf-min` 92.5 → 93.0): `FUNDED` to `MISS`; 325 of 3,488 passing ordered samples in that setup flip;
 - with exactly one soft target the verdict is monotone (0 flips among 116 passing ordered samples in 60,000): nothing is left to fund once that target crosses its bar.
 
-**The search.** `QualitySearch` consumes only the score's sign: `record()` scores every attempt with the funding-aware `_score_attempt`, `_step_from_passing` brackets the best passing attempt against the nearest failing one above it and then walks only toward the worse endpoint, and `_three_point_step` fits a parabola through the scores. All of it assumes a single pass/miss boundary along quality. On three straight-line curves (each metric rising linearly as CRF drops) over CRF 14–30 at granularity 0.5 the verdict runs: `PASS` at 14, `FUNDED` 14.5–19.5, `MISS` 20–23, `FUNDED` 23.5–28, `MISS` 28.5–30. Started at 20, 21 or 22 the search stops after 6–7 attempts at CRF 19.5 with the targets met and never tries 23.5–28; started at 18 or 24 it ends at CRF 28. The result depends on the starting quality.
+**The search.** `QualitySearch` consumes only the score's sign: `record()` scores every attempt with the funding-aware `_score_attempt`, `_step_from_passing` brackets the best passing attempt against the nearest failing one above it and then walks only toward the worse endpoint, and `_three_point_step` fits a parabola through the scores. All of it assumes a single pass/miss boundary along quality. Constructed curves through the real search: on three straight lines (each metric rising linearly as CRF drops) over CRF 14–30 at granularity 0.5 the verdict runs: `PASS` at 14, `FUNDED` 14.5–19.5, `MISS` 20–23, `FUNDED` 23.5–28, `MISS` 28.5–30. Started at 20, 21 or 22 the search stops after 6–7 attempts at CRF 19.5 with the targets met and never tries 23.5–28; started at 18 or 24 it ends at CRF 28. The result depends on the starting quality.
+
+**On measured attempts.** Every attempt sidecar of the farm — 16,337 attempts in 2,248 chunk × strategy groups from two samples and six strategies — re-judged under the shipped profiles. Only pairs were counted where one attempt is better or equal on every target of the profile and strictly better on at least one, so measurement noise cannot produce a flip: 107,512 such pairs.
+
+- all four hard profiles (control): 0 flips;
+- `ultra-forgiving`: 34 flips in 14 chunks, out of 1,760 pairs where the weaker attempt passes;
+- `high-forgiving`: 83 flips in 16 chunks, out of 13,058;
+- `medium-forgiving`: 109 flips in 18 chunks, out of 36,065;
+- `low-forgiving`: 43 flips in 12 chunks, out of 59,224.
+
+The flips sit in both samples and under h265, NVENC and av1 strategies. One chunk of sample `test1` under the NVENC CQ strategy, judged with `high-forgiving` (lower CQ is better quality): `MISS` at CQ 23–26, `FUNDED` 21–22.5, `MISS` 19–20.5, `FUNDED` 18–18.5, `PASS` 15 and below. The budget falls from 0.2030 at CQ 21 to 0.0175 at CQ 20.5, where `vmaf-min` (92.98 against its 92.7 bar) stops being a cost and its own near-zero voucher becomes the budget. The farm's attempts were searched under hard targets, so these are re-judgements of recorded measurements, not the path a forgiving run takes.
 
 Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry; decouple attempt scoring from the search.
 
