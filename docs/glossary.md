@@ -30,8 +30,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   unconditionally. Spec 2026-12-08 soft-target-funding. `≈` never marks a
   target — it is the glyph of approximately equal (funded pass, negligible
   delta).
-- **voucher** — one passing target's normalized surplus
-  (`surplus / comparison_range`, capped at 1.0) — the unit of funding.
+- **voucher** — one passing hard target's normalized surplus
+  (`surplus / comparison_range`, capped at 1.0) — the unit of funding; a
+  passing soft target yields none.
 - **allowance** — the worst raw miss a soft target may carry and stay
   fundable: `max(1, min(comparison_range, 100 − bar))`.
 - **funded pass** — an attempt or verdict that passes with soft misses paid

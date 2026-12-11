@@ -116,7 +116,8 @@ next to its CRF 16–20 siblings.
 
 A soft miss passes when two normalized numbers agree: its **cost**
 (`shortfall / comparison_range`, the worst soft miss) fits the **budget** —
-the smallest of the passing targets' surplus contributions, each capped at one
+the smallest of the passing hard targets' surplus contributions (a passing
+soft target never adds to it), each capped at one
 comparison range, then scaled by `encoding.funding_scale` and capped at
 `encoding.funding_max` (the scale applies first; the maximum is the absolute
 cap on the normalized budget). Two guards bound the mechanism: a miss
@@ -126,9 +127,11 @@ hard target fails. Funded attempts and winners are visible as `≈` states (a
 `fund` column in the winning-limiter distribution) with their deficits shown —
 they are not SUBOPTIMAL. Simulation over 913 recorded chunks (two sources)
 shaped the mechanism; live both-soft runs on dark content (2026-12-09) moved
-the budget aggregation from mean to min — the tightest passing target now
-gates the funding, repairing the vmaf-min floor while keeping roughly a third
-of chunks funded.
+the budget aggregation from mean to min — the tightest passing hard target
+now gates the funding, repairing the vmaf-min floor while keeping roughly a
+third of chunks funded. Soft targets were then taken out of the budget
+(2026-12-11): with min or mean, a soft target that barely passes collapsed
+the budget and failed attempts that were better on every metric.
 
 Shipped profiles are all-hard; each carries a `-forgiving` variant marking
 vmaf-p10 and vmaf-min soft — softness is adjustable per target or per profile
