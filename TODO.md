@@ -1340,7 +1340,27 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 ---
 
-## Last known = 197
+## 198. Soft-target scoring is not monotone with two or more soft targets — decouple attempt scoring from the search — needs thinking
+
+Found 2026-12-11 while diagnosing a flaky property test of the verdict (the monotonicity test in `tests/test_quality_search_properties.py`, since removed).
+
+**The verdict.** `_judge_attempt` (`pyqenc/quality.py`) requires every hard target to pass and the cost (the worst soft shortfall, normalized) not to exceed the budget — and the budget is the smallest voucher among the passing targets (`_FUNDING_BUDGET = "min"`, a developer constant; the spec's design text says the mean). A soft target that has just crossed its bar contributes a near-zero voucher, which collapses the budget and starves the other soft miss. A strictly better measurement is then judged worse:
+
+- shipped `high-forgiving` profile, bundled funding policy, the nine hard targets equal and above their bars in both: `vmaf-p10` 95.20 → 95.40 and `vmaf-min` 91.70 → 91.80 flips `FUNDED` to `MISS`;
+- one hard and two soft targets, every metric improved (`psnr-med` 50.0 → 50.5, `ssim-med` 98.0 → 98.2, `vmaf-min` 92.5 → 93.0): `FUNDED` to `MISS`; 325 of 3,488 passing ordered samples in that setup flip;
+- with exactly one soft target the verdict is monotone (0 flips among 116 passing ordered samples in 60,000): nothing is left to fund once that target crosses its bar.
+
+**The search.** `QualitySearch` consumes only the score's sign: `record()` scores every attempt with the funding-aware `_score_attempt`, `_step_from_passing` brackets the best passing attempt against the nearest failing one above it and then walks only toward the worse endpoint, and `_three_point_step` fits a parabola through the scores. All of it assumes a single pass/miss boundary along quality. On three straight-line curves (each metric rising linearly as CRF drops) over CRF 14–30 at granularity 0.5 the verdict runs: `PASS` at 14, `FUNDED` 14.5–19.5, `MISS` 20–23, `FUNDED` 23.5–28, `MISS` 28.5–30. Started at 20, 21 or 22 the search stops after 6–7 attempts at CRF 19.5 with the targets met and never tries 23.5–28; started at 18 or 24 it ends at CRF 28. The result depends on the starting quality.
+
+Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry; decouple attempt scoring from the search.
+
+Expected behaviour: a strictly better attempt is never judged worse than a worse one, and the search finds the cheapest passing quality whatever quality it starts from. A property test over arbitrary target sets, two or more soft targets included, goes with the fix.
+
+See also 18.
+
+---
+
+## Last known = 198
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
