@@ -29,7 +29,7 @@ _START    = Decimal("18.0")
 _MAX_ATTEMPTS = 60           # above the 49 grid points of the range: a search that never ends fails here
 
 FUNDING = FundingPolicy(scale=1.0, maximum=1.0)
-"""The tests' funding policy — identity values, the config defaults' twin.
+"""The tests' funding policy — identity values.
 """
 
 

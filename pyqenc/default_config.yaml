@@ -18,13 +18,14 @@ chunking:
                         # splitter's lookback, so a chunk is never scored against its neighbor
 
 encoding:
-  # Soft-target funding: how generously passing targets' surpluses pay for
-  # in-allowance soft misses. funding_scale multiplies the aggregated voucher
+  # Soft-target funding: how generously the passing hard targets' surpluses
+  # pay for in-allowance soft misses (a passing soft target never adds to the
+  # budget). funding_scale multiplies the aggregated voucher
   # budget (1.0 = the plain min of surpluses; lower = stricter funding);
   # funding_max is the absolute cap on the scaled budget, applied after the
   # scale — a normalized value, never above 1.0. No effect on all-hard runs.
-  funding_scale: 1.0
-  funding_max: 1.0
+  funding_scale: 0.7
+  funding_max: 0.7
   # Quality targets come as named bundles — target profiles. --targets accepts
   # a profile name (e.g. 'high') or raw "metric-statistic:value" pairs
   # (e.g. 'vmaf-med:96.9,vif-med:94.9'); a bare run uses default_target_profile.
