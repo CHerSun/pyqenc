@@ -214,10 +214,10 @@ focus; no per-metric tilt.
 
 | Profile  | Anchor CRF | `vmaf-p10` | `psnr-med` | `ssim-med` | `vif-med` |
 | -------- | ---------- | ---------- | ---------- | ---------- | --------- |
-| `ultra`  | 14         | 96.5       | 48.6       | 99.1       | 95.7      |
-| `high`   | 18         | 95.3       | 46.4       | 98.6       | 93.5      |
-| `medium` | 22         | 93.8       | 44.4       | 97.9       | 90.9      |
-| `low`    | 26         | 91.6       | 42.2       | 97.2       | 88.4      |
+| `ultra`  | 14         | 96.5       | 48.6       | 99.0       | 95.7      |
+| `high`   | 18         | 95.3       | 46.4       | 98.5       | 93.5      |
+| `medium` | 22         | 93.8       | 44.4       | 97.8       | 90.9      |
+| `low`    | 26         | 91.6       | 42.2       | 97.1       | 88.4      |
 
 Each profile also carries floor safeguards — `psnr-min` /
 `ssim-min` / `vif-min` (vmaf needs no min floor: its `p10` target above
@@ -289,8 +289,10 @@ Profiles define the codec and optional extra encoder tuning. Each profile refere
 | --------------------------- | ---------- | -------------------------------------------------------------------------- |
 | `h264`                      | h264-8bit  | h.264 8-bit, no extra tuning                                               |
 | `h265`                      | h265-10bit | h.265 10-bit, no extra tuning                                              |
+| `h265-crisp`                | h265-10bit | h.265 10-bit tuned for crisp edges and fine detail — cartoons or grain     |
 | `h265-aq`                   | h265-10bit | h.265 10-bit with adaptive quantization (crisper, better dark area detail) |
-| `h265-anime`                | h265-10bit | h.265 10-bit optimized for anime (crisp edges, reduced blocking)           |
+| `h265-grain`                | h265-10bit | h.265 10-bit with the native grain tune — for live-action film grain       |
+| `h265-animation`            | h265-10bit | h.265 10-bit with the native animation tune — hand-drawn line art          |
 | `nvenc-h265-10bit-cq`       | nvenc CQ   | HEVC NVENC GPU encoding — CQ mode. Requires NVIDIA GPU.                    |
 | `nvenc-h265-10bit-vbr`      | nvenc VBR  | HEVC NVENC GPU encoding — multipass VBR mode. Not recommended.             |
 | `vulkan-h265-10bit-qp`      | vulkan QP  | HEVC Vulkan GPU encoding — QP mode. Strongly not recommended.              |
@@ -314,7 +316,7 @@ Presets control encoder speed vs quality tradeoff and are defined per codec. Eac
 
 **nvenc (GPU):** `p1`…`p7` — default: `p7` (highest quality; speed difference between presets is negligible on modern GPUs)
 
-**AV1 (SVT-AV1):** `0`…`13` — default: `3` (good speed/quality balance; `2` or lower is recommended for grain retention profiles)
+**AV1 (SVT-AV1):** `0`…`13` — default: `4` (good speed/quality balance; `2` or lower is recommended for grain retention profiles)
 
 ### Pattern Syntax
 

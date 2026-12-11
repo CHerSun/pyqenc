@@ -426,7 +426,7 @@ class Strategy(BaseModel):
 
     Attributes:
         preset:       FFmpeg preset (e.g. ``'slow'``, ``'veryslow'``).
-        profile:      Profile name (e.g. ``'h265-aq'``, ``'h264-anime'``).
+        profile:      Profile name (e.g. ``'h265-aq'``, ``'h265-crisp'``).
         codec:        Resolved codec configuration.
         profile_args: Resolved profile extra ffmpeg arguments (output stage).
     """

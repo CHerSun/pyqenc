@@ -57,7 +57,7 @@ A single metric can be fooled. The table below shows a real example where `vulka
 | vulkan-h265-10bit-qp+any     | 186.6     | 46.9     | 98.8     | 98.7     | 94.9    |
 | nvenc-h265-10bit-cq+p7       | 174.7     | 48.1     | 99.0     | 98.4     | 94.6    |
 | nvenc-h265-10bit-vbr+p7      | 136.3     | 47.5     | 98.8     | 98.2     | 93.8    |
-| h265-anime+slow              | 142.2     | 47.5     | 98.8     | 98.5     | 94.3    |
+| h265-crisp+slow              | 142.2     | 47.5     | 98.8     | 98.5     | 94.3    |
 | h265-aq+slow                 | 149.9     | 47.6     | 98.8     | 98.6     | 94.4    |
 | h265+slow                    | 146.8     | 47.5     | 98.8     | 98.6     | 94.4    |
 | h264+veryslow                | 206.8     | 47.4     | 98.9     | 98.5     | 94.3    |
@@ -154,7 +154,7 @@ At the end of the encoding phase `pyqenc` prints a per-strategy summary that gro
 ```text
 Winning-limiter distribution
 ----------
-｟h265-anime+ultrafast ｠ — 107 chunks
+｟h265-crisp+ultrafast ｠ — 107 chunks
   Limiter            pass •         miss ✘     share    med CRF
   vmaf-median            40       6 (-0.2)     43.0%       10.0
   vif-median             41              0     38.3%       13.0
@@ -211,7 +211,7 @@ profiles:
     extra_args: []
     quality_range: [12.0, 24.0]   # narrows the codec's default [6.0, 30.0]
 
-  h265-anime:                # OVERRIDING an existing profile — only add what changes
+  h265-crisp:                # OVERRIDING an existing profile — only add what changes
     quality_range: [18.0, 18.0]   # collapsed range — legacy fixed-knob form; prefer -q 18
 ```
 
