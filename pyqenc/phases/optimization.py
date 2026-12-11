@@ -1503,7 +1503,7 @@ def _wipe_encoded_dir(work_dir: Path, strategies: list[Strategy]) -> None:
 
     # Collect all existing strategy subdirs
     existing_dirs = [d for d in encoded_base.iterdir() if d.is_dir()]
-    expected_names = {s.display_name() for s in strategies}
+    expected_names = {s.safe_name() for s in strategies}
     unexpected = [d for d in existing_dirs if d.name not in expected_names]
 
     if unexpected:
