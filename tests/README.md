@@ -14,6 +14,7 @@ tests/
 │   └── scenedetect_fakes.py    # Stands-in for PySceneDetect at the chunking decode boundary
 ├── unit/              # Unit tests for core components
 │   ├── test_models.py          # Data model tests
+│   ├── test_base_model.py      # The model base: validation on construction, assignment and replace; unknown fields rejected
 │   ├── test_config.py          # Configuration management tests
 │   ├── test_progress.py        # Progress tracking tests
 │   └── test_quality.py         # Quality evaluation tests

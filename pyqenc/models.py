@@ -3,7 +3,8 @@ Core data models for the quality-based encoding pipeline.
 
 This module defines all data structures used throughout the pipeline,
 including configuration, state tracking, and result objects.
-All models use Pydantic BaseModel for validation and serialisation.
+All models derive from :class:`~pyqenc.base_model.Model` for validation and
+serialisation.
 """
 # CHerSun 2026
 
@@ -17,16 +18,15 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Final, Self
 
 from pydantic import (
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     PlainSerializer,
-    PrivateAttr,
     field_validator,
     model_validator,
 )
 
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     DOWN_ARROW,
     FINGERPRINT_DIGEST_SIZE_BYTES,
@@ -58,7 +58,7 @@ dump as plain, unquoted scalars."""
 _FINGERPRINT_BELT_SEPARATOR: Final = f"{_NBSP}·{_NBSP}"
 """The fingerprint storage-form separator (belt · token)."""
 
-class Fingerprint(BaseModel):
+class Fingerprint(Model):
     """An opaque identity token (token-only — no belt).
 
     THE standard identity-comparison mechanism: one value type for everything
@@ -415,7 +415,7 @@ class ArtifactState(Enum):
 # ---------------------------------------------------------------------------
 
 
-class Strategy(BaseModel):
+class Strategy(Model):
     """Resolved encoding strategy — single owner of identity, codec, and ffmpeg args.
 
     Carries everything needed to identify the strategy — the uniform name pair
@@ -598,7 +598,7 @@ class Strategy(BaseModel):
 # Scene boundary
 # ---------------------------------------------------------------------------
 
-class SceneBoundary(BaseModel):
+class SceneBoundary(Model):
     """A single scene boundary detected by the scene detector.
 
     Attributes:
@@ -614,7 +614,7 @@ class SceneBoundary(BaseModel):
 # Quality / codec configuration
 # ---------------------------------------------------------------------------
 
-class QualityTarget(BaseModel):
+class QualityTarget(Model):
     """Quality target specification for encoding.
 
     The identity is the metric-statistic pair itself — validated against the
@@ -713,7 +713,7 @@ FundingMaximum = Annotated[float, Field(gt=0.0, le=1.0)]
 """The absolute cap on the normalized funding budget — a normalized value."""
 
 
-class FundingPolicy(BaseModel):
+class FundingPolicy(Model):
     """The soft-target funding knobs, config-sourced end to end.
 
     The only home of the scale and the maximum: the scorer takes them from
@@ -731,7 +731,7 @@ class FundingPolicy(BaseModel):
     maximum: FundingMaximum
 
 
-class EncodingPlan(BaseModel):
+class EncodingPlan(Model):
     """The run's resolved encoding inputs — derived once, consumed everywhere.
 
     Produced by :meth:`pyqenc.app_config.AppConfig.build_encoding_plan` at the
@@ -769,29 +769,13 @@ class EncodingPlan(BaseModel):
     funding:    FundingPolicy
     scale:      ScaleSpec | None = None
 
-    # Whether the run pins the quality knob — derived once at construction
-    # in the after-validator (plain private-attr assignment works there
-    # even on frozen models; verified on pydantic 2.12.5). Storage is
-    # private so it can never be provided as input and stays outside the
-    # schema (model_dump / equality never see it); the property is the
-    # public read contract.
-    _fixed_quality: bool = PrivateAttr(default=False)
-
-    @model_validator(mode="after")
-    def _derive_fixed_quality(self) -> Self:
-        self._fixed_quality = bool(self.strategies) and all(
-            s.codec.quality_better == s.codec.quality_worse
-            for s in self.strategies
-        )
-        return self
-
     @model_validator(mode="after")
     def _validate_invariants(self) -> Self:
         """Construction-time plan invariants (typed — no dict plumbing).
 
         - No strategies, no plan: the plan IS the video encoding work; an
           empty strategy set is a configuration error, failed loudly at
-          the run boundary instead of minutes into the pipeline.
+          run boundary instead of minutes into the pipeline.
         - A searched (ranged) run must carry quality targets — without a
           judging reference the search degenerates into a single
           default-quality encode. Fixed runs legitimately omit targets: the
@@ -803,7 +787,7 @@ class EncodingPlan(BaseModel):
                 "Encoding plan has no strategies — there is nothing to encode. "
                 "Check encoding.strategies / --strategies."
             )
-        if not self._fixed_quality and not self.targets:
+        if not self.fixed_quality and not self.targets:
             raise ValueError(
                 "Searched run has no quality targets — the search has no bar "
                 "to meet. Provide targets via --targets (a target profile "
@@ -818,11 +802,13 @@ class EncodingPlan(BaseModel):
         """Whether the run pins the quality knob: every strategy's effective
         range is a single point (``quality_better == quality_worse``).
 
-        Derived, never an input — a collapsed config profile and the
-        ``-q`` override produce the same value here. Computed once at
-        construction; this property is the read contract.
+        Derived from ``strategies``, never an input — a collapsed config
+        profile and the ``-q`` override produce the same value here.
         """
-        return self._fixed_quality
+        return bool(self.strategies) and all(
+            s.codec.quality_better == s.codec.quality_worse
+            for s in self.strategies
+        )
 
     @property
     def measures_attempts(self) -> bool:
@@ -836,7 +822,7 @@ class EncodingPlan(BaseModel):
         measurement opt-out (no reporting) each skips them alone.
         """
         return (
-            (not self._fixed_quality)
+            (not self.fixed_quality)
             or (self.optimize and self.measure)
         )
 
@@ -912,7 +898,7 @@ def quality_alignment_error(
     )
 
 
-class CodecConfig(BaseModel):
+class CodecConfig(Model):
     """Configuration for a video codec.
 
     Attributes:
@@ -1047,7 +1033,7 @@ class CodecConfig(BaseModel):
 
 
 
-class AttemptMetadata(BaseModel):
+class AttemptMetadata(Model):
     """Metadata about a completed encoded chunk attempt artifact on disk.
 
     Facts of the attempt as known at its exact cache address: the path is
@@ -1073,7 +1059,7 @@ class AttemptMetadata(BaseModel):
 # Resolution — the derivable dimension value
 # ---------------------------------------------------------------------------
 
-class Resolution(BaseModel):
+class Resolution(Model):
     """Pixel dimensions as a mathematical value: ``width x height``.
 
     The output resolution of any encoded product is fully DERIVABLE — the
@@ -1146,7 +1132,7 @@ class Resolution(BaseModel):
 # Crop parameters
 # ---------------------------------------------------------------------------
 
-class CropParams(BaseModel):
+class CropParams(Model):
     """Black border crop parameters.
 
     Attributes:
@@ -1307,7 +1293,7 @@ class ScaleMode(str, Enum):
     EXACT   = "exact"
 
 
-class ScaleSpec(BaseModel):
+class ScaleSpec(Model):
     """The run's requested output scale — the plan-level, pre-probe form.
 
     Built exactly once at the run boundary (the CLI target plus the config's
@@ -1381,7 +1367,7 @@ class ScaleSpec(BaseModel):
         return cls(mode=mode, width=width, height=height, algorithm=algorithm)
 
 
-class ResolvedScale(BaseModel):
+class ResolvedScale(Model):
     """The probe-resolved output scale — the concrete pixel-shaping value.
 
     ``OFF`` is the resolved state of both "no request" and any request that

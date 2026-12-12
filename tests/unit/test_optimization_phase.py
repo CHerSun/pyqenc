@@ -1477,7 +1477,7 @@ class TestFixedComparedExecute:
                     mkv.write_bytes(b"x" * per_chunk)
                     write_yaml_atomic(
                         strategy_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
-                        {"quality": "18.0", "targets_met": True, "frame_count": 24, "metrics": metrics[display]},
+                        {"quality": "18.0", "frame_count": 24, "metrics": metrics[display]},
                     )
                     result.encoded_chunks.setdefault(display, []).append(
                         _build_encoded_chunk(
@@ -1647,7 +1647,7 @@ class TestFixedReuseFromPersisted:
                 mkv.write_bytes(b"x" * 64)
                 write_yaml_atomic(
                     strategy_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
-                    {"quality": "18.0", "targets_met": True, "metrics": {}},
+                    {"quality": "18.0", "metrics": {}},
                 )
         _persist_optimization(
             phase,
@@ -1717,7 +1717,7 @@ class TestFixedAlwaysRuns:
         mkv.write_bytes(b"x" * 500)
         write_yaml_atomic(
             strategy_dir / _EC.format_winner_sidecar_name(chunks[0].safe_name()),
-            {"quality": "18.0", "targets_met": True, "frame_count": 24,
+            {"quality": "18.0", "frame_count": 24,
              "metrics": {"vmaf-p10": 87.0, "vmaf-median": 91.0}},
         )
 
@@ -1778,7 +1778,7 @@ class TestFixedAlwaysRuns:
             mkv.write_bytes(b"x" * 500)
             write_yaml_atomic(
                 kept_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
-                {"quality": "18.0", "targets_met": True, "frame_count": 24,
+                {"quality": "18.0", "frame_count": 24,
                  "metrics": {"vmaf-median": 95.0}},
             )
 
@@ -1797,7 +1797,7 @@ class TestFixedAlwaysRuns:
             mkv_b.write_bytes(b"x" * 600)
             write_yaml_atomic(
                 pending_dir / _EC.format_winner_sidecar_name(chunks[0].safe_name()),
-                {"quality": "18.0", "targets_met": True, "frame_count": 24,
+                {"quality": "18.0", "frame_count": 24,
                  "metrics": {"vmaf-median": 93.0}},
             )
             result.encoded_chunks[pending.display_name()] = [

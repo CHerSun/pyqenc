@@ -25,10 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from pyqenc.app_config import AppConfig, TestBasisConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     ENCODED_OUTPUT_DIR,
     ENCODING_WORKSPACE_DIR,
@@ -93,7 +94,7 @@ logger = logging.getLogger(__name__)
 # optimization.yaml — per-mode discriminated-union sidecars (Req 18-21, 61)
 # ---------------------------------------------------------------------------
 
-class _OptimizationSidecarBase(BaseModel):
+class _OptimizationSidecarBase(Model):
     """The common keys of both ``optimization.yaml`` variants.
 
     Fields are named for WHAT they identify (Req 61): ``source`` the source

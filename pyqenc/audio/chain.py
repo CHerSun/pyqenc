@@ -38,7 +38,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from pyqenc.app_config import ChainSpec
 from pyqenc.audio.filters import (
@@ -47,6 +47,7 @@ from pyqenc.audio.filters import (
     FilterInstance,
 )
 from pyqenc.audio.layout import ChannelLayout
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     AF_CHAIN_SEPARATOR,
     CHAIN_FILENAME_SUFFIX,
@@ -102,7 +103,7 @@ each invocation's :class:`FFmpegRequest` and returns a canned
 # Resolved chain
 # ---------------------------------------------------------------------------
 
-class ResolvedChain(BaseModel):
+class ResolvedChain(Model):
     """A chain with every referenced filter's params inlined and encode resolved.
 
     Used both to execute the chain and as the sidecar record whose identity

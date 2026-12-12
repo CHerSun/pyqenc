@@ -328,13 +328,16 @@ The quality search is fully generic — it works with any codec's quality parame
 ### Codec quality configuration
 
 ```yaml
-# In config.yaml — example for h265-10bit
-h265-10bit:
-  default_quality: 18.0
-  quality_range: [6.0, 30.0]  # [better_end, worse_end]
-  quality_granularity: 0.5    # minimum step
-  quality_label: "CRF"        # display label (default)
+# In config.yaml — the quality keys of one codec entry; every codec lives under `codecs:`
+codecs:
+  h265-10bit:
+    default_quality: 18.0
+    quality_range: [6.0, 30.0]  # [better_end, worse_end]
+    quality_granularity: 0.5    # minimum step
+    quality_label: "CRF"        # display label (default)
 ```
+
+A key the config does not declare — a codec entry placed outside `codecs:`, a misspelled key — is an error at load instead of being ignored.
 
 The search algorithm always moves toward `quality_range[0]` to improve quality and toward `quality_range[1]` to reduce it (find efficiency). This works for both CRF-style (lower=better) and bitrate-style (higher=better) codecs.
 
@@ -561,7 +564,10 @@ The runner:
 
 ## Key Data Models
 
-All models are Pydantic.
+All models are Pydantic and derive from `Model` (`pyqenc/base_model.py`), which states what any model guarantees about the data it holds:
+
+- Validation runs on construction, on attribute assignment and on `copy.replace()` — an instance is changed only through `copy.replace()`, whose keyword names are the field names.
+- A field the model does not declare is an error, in constructor keywords and in YAML alike: a typo in a config key or in a sidecar key fails loudly instead of doing nothing.
 
 | Model | Purpose |
 |-------|---------|

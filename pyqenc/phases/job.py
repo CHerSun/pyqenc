@@ -23,10 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import TEMP_SUFFIX
 from pyqenc.models import (
     CleanupLevel,
@@ -52,7 +53,7 @@ from pyqenc.utils.yaml_utils import load_model, save_model
 # job.yaml — the human-facing identity record (re-homed sidecar, Req 21)
 # ---------------------------------------------------------------------------
 
-class JobSidecar(BaseModel):
+class JobSidecar(Model):
     """``job.yaml`` — the one human-facing sidecar.
 
     ``path`` is the RUNTIME LOCATOR (a move rewrites ``job.yaml`` and

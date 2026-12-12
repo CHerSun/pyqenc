@@ -20,6 +20,11 @@ Rules for writing code: language, typing, docstrings, naming, constants, logging
 - Clean, self-explanatory code is preferable over patterns-for-patterns'-sake.
 - Disowned functions are strongly discouraged. We use OOP approach. Mechanics should be owned by the related class, not written as standalone functions operating on external state. Example when disowned functions could be ok - to reach uniform logging between different phases. Disowned functions could be ok if used across modules (helpers / tools).
 
+## Models
+
+- Every model derives from `pyqenc.base_model.Model`, never from pydantic's `BaseModel` directly. The base is the one place that makes a model validated on construction, on assignment and on `copy.replace()`, and makes an unknown field an error.
+- An instance is changed only through `copy.replace()` (`from copy import replace`). `model_copy(update=...)` is prohibited: it stores values without validating and names the fields with string literals the type checker cannot verify.
+
 ## Naming (two-name doctrine)
 
 - Every named element owns exactly two method accessors: `display_name()` (the single verbatim generator) and `safe_name()` (the sanitized filesystem form derived from it). No third accessors, no exemptions.

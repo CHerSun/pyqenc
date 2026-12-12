@@ -14,6 +14,7 @@ import fnmatch
 import logging
 import os
 from collections.abc import Sequence
+from copy import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Self
@@ -21,15 +22,14 @@ from typing import Annotated, Self
 import yaml
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
-    PrivateAttr,
     field_validator,
     model_validator,
 )
 
 from pyqenc.audio.filters import FilterInstance, PassthroughInstance
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     CONFIG_DIR_HOME,
     CONFIG_FILENAME_CWD,
@@ -127,7 +127,7 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-class MeasurementConfig(BaseModel):
+class MeasurementConfig(Model):
     """Measurement phase configuration.
 
     Attributes:
@@ -141,13 +141,11 @@ class MeasurementConfig(BaseModel):
                   measurement); clamped to the CPU count at validation.
     """
 
-    model_config = ConfigDict(validate_assignment=True)
-
     sampling:    Annotated[int, Field(ge=1)]
     concurrency: _Concurrency
 
 
-class ProfileConfig(BaseModel):
+class ProfileConfig(Model):
     """Encoding profile referencing a codec and optional FFmpeg extra arguments.
 
     Lives inside ``AppConfig.profiles``.
@@ -185,7 +183,7 @@ class ProfileConfig(BaseModel):
         return _coerce_decimal_pair(v)
 
 
-class ExtractionConfig(BaseModel):
+class ExtractionConfig(Model):
     """Stream filter configuration for the extraction phase.
 
     Controls which streams are selected from the source container via
@@ -203,7 +201,7 @@ class ExtractionConfig(BaseModel):
     exclude: str | None = None
 
 
-class ChunkingConfig(BaseModel):
+class ChunkingConfig(Model):
     """Chunking phase configuration: the length ruler.
 
     Everything else the splitter needs is derived from the source itself
@@ -222,12 +220,10 @@ class ChunkingConfig(BaseModel):
                           neighbor's first frame.
     """
 
-    model_config = ConfigDict(validate_assignment=True)
-
     min_scene_length: int = Field(gt=HAMPEL_LOOKBACK)
 
 
-class EncodingConfig(BaseModel):
+class EncodingConfig(Model):
     """Encoding phase configuration: target profiles, strategies, and tuning.
 
     The YAML parse form plus plain run flags — nothing else. Profile entries
@@ -256,8 +252,6 @@ class EncodingConfig(BaseModel):
         funding_max:            The absolute cap on the (scaled) normalized
                                 funding budget.
     """
-
-    model_config = ConfigDict(validate_assignment=True)
 
     target_profiles:        dict[str, list[str]]
     default_target_profile: str
@@ -301,7 +295,7 @@ class EncodingConfig(BaseModel):
         return self
 
 
-class TestBasisConfig(BaseModel):
+class TestBasisConfig(Model):
     """Optimization test-basis selection rules (``optimization.basis``).
 
     The rules that pick which chunks form the basis the strategies are
@@ -317,8 +311,6 @@ class TestBasisConfig(BaseModel):
                      (unrepresentative opening segments).
         skip_end:    Percent of the chunk list skipped at the tail.
     """
-
-    model_config = ConfigDict(validate_assignment=True)
 
     coverage:    Annotated[float, Field(gt=0.0, le=100.0)]
     min_chunks:  Annotated[int, Field(ge=1)]
@@ -336,7 +328,7 @@ class TestBasisConfig(BaseModel):
         return self
 
 
-class OptimizationConfig(BaseModel):
+class OptimizationConfig(Model):
     """Optimization phase configuration: strategy-selection tuning.
 
     Attributes:
@@ -345,13 +337,11 @@ class OptimizationConfig(BaseModel):
         basis:      Test-basis selection rules (:class:`TestBasisConfig`).
     """
 
-    model_config = ConfigDict(validate_assignment=True)
-
     tolerance:  float
     basis:      TestBasisConfig
 
 
-class ChainSpec(BaseModel):
+class ChainSpec(Model):
     """A named, ordered chain of filter references from ``audio.chains``.
 
     Applied to N matched tracks a chain produces exactly N outputs. The name
@@ -392,7 +382,7 @@ class ChainSpec(BaseModel):
         return v
 
 
-class SelectEntry(BaseModel):
+class SelectEntry(Model):
     """One entry of the ``audio.select`` track-selection tree.
 
     Attributes:
@@ -411,7 +401,7 @@ class SelectEntry(BaseModel):
     prefer:  list[str]       = []
 
 
-class AudioConfig(BaseModel):
+class AudioConfig(Model):
     """Audio processing configuration: filter palette, chains, and track select.
 
     The three pieces are:
@@ -436,8 +426,6 @@ class AudioConfig(BaseModel):
         concurrency: Maximum (track, chain) jobs processed simultaneously;
                   clamped to the CPU count at validation.
     """
-
-    model_config = ConfigDict(validate_assignment=True)
 
     filters:     dict[str, FilterInstance]
     chains:      list[ChainSpec]
@@ -482,7 +470,7 @@ class AudioConfig(BaseModel):
         return self
 
 
-class AppConfig(BaseModel):
+class AppConfig(Model):
     """Top-level application configuration — layered-loaded, Pydantic-validated.
 
     Assembled once at startup from up to three YAML files merged in ascending
@@ -495,7 +483,7 @@ class AppConfig(BaseModel):
     plain keyword arguments to ``_build_registry`` and only forwarded to
     ``JobPhase``, which stores them as typed fields on ``JobPhaseResult``.
 
-    All fields are required — the bundled ``default_config.yaml`` is the
+    Every setting is required — the bundled ``default_config.yaml`` is the
     single source of truth for operational defaults. A missing or empty YAML
     raises a ``ValidationError`` immediately at startup rather than silently
     using a stale Python-level fallback.
@@ -512,6 +500,11 @@ class AppConfig(BaseModel):
                       after every produced item (the free-space floor).
         codecs:       Map of codec name → :class:`~pyqenc.models.CodecConfig`.
         profiles:     Map of profile name → :class:`ProfileConfig`.
+        source_paths: The config files that were actually loaded, in priority
+                      order (bundled default first). Run provenance, written by
+                      :func:`load_app_config` after validation so that
+                      ``_cmd_config`` can display them without a separate
+                      discovery pass.
 
     After the full model is assembled by Pydantic, a ``model_validator``
     normalizes and validates every declared profile ``quality_range``
@@ -521,11 +514,6 @@ class AppConfig(BaseModel):
     :meth:`build_encoding_plan`, whose :class:`~pyqenc.models.EncodingPlan`
     threads through the pipeline; the config itself is never written after
     load.
-
-    The private ``_source_paths`` attribute is populated by
-    :func:`load_app_config` after construction.  It records which YAML files
-    were actually loaded (in priority order) so that ``_cmd_config`` can
-    display them without calling a separate discovery function.
     """
 
     extraction:   ExtractionConfig
@@ -537,12 +525,7 @@ class AppConfig(BaseModel):
     min_free_space: SizeYaml
     codecs:       dict[str, CodecConfig]
     profiles:     dict[str, ProfileConfig]
-
-    # Populated by load_app_config() after model construction; not serialised.
-    # Holds the paths of all config files that were actually loaded, in
-    # priority order (bundled default first, then home config, then cwd config).
-    # Used by _cmd_config to report which files are active.
-    _source_paths: list[Path] = PrivateAttr(default_factory=list)
+    source_paths: list[Path] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -1058,9 +1041,10 @@ class AppConfig(BaseModel):
         debug: with an explicit ``-q`` pin this is exactly the intent
         propagating — the pin replaces the codec's default starting point).
 
-        Range validation is **not** performed here — the callers
+        Range validation is **not** repeated here — the callers
         (``_validate_profile_ranges`` at load, ``_expand_strategy_pattern``
-        for the override) guarantee :meth:`_validate_quality_range` ran.
+        for the override) guarantee :meth:`_validate_quality_range` ran;
+        ``replace()`` still runs the codec's own validators on the result.
 
         Args:
             profile_cfg: Profile configuration — may carry an optional quality_range.
@@ -1069,8 +1053,8 @@ class AppConfig(BaseModel):
 
         Returns:
             The original *codec* when neither override nor profile narrows the
-            range, or a copy with the effective ``quality_range`` (and, when
-            excluded, the adjusted ``default_quality``) otherwise.
+            range, or a validated copy with the effective ``quality_range``
+            (and, when excluded, the adjusted ``default_quality``) otherwise.
         """
         if quality_range_override is not None:
             effective_range = self._codec_ordered_range(codec, quality_range_override)
@@ -1079,20 +1063,16 @@ class AppConfig(BaseModel):
         else:
             return codec
 
-        updates: dict[str, Decimal | tuple[Decimal, Decimal]] = {
-            "quality_range": effective_range,
-        }
         lower, upper = min(effective_range), max(effective_range)
         default_quality = codec.default_quality
         if default_quality < lower or default_quality > upper:
-            clamped = lower if default_quality < lower else upper
-            updates["default_quality"] = clamped
+            default_quality = lower if default_quality < lower else upper
             _logger.debug(
                 "Codec '%s': default_quality %s lies outside the effective range "
                 "[%s, %s] — adjusted to %s",
-                codec.name, default_quality, effective_range[0], effective_range[1], clamped,
+                codec.name, codec.default_quality, effective_range[0], effective_range[1], default_quality,
             )
-        return codec.model_copy(update=updates)
+        return replace(codec, quality_range=effective_range, default_quality=default_quality)
 
     def _get_codec(self, name: str) -> CodecConfig:
         """Return the ``CodecConfig`` for *name*, raising ``ValueError`` if missing.
@@ -1118,10 +1098,9 @@ def load_app_config(*, default_only: bool = False) -> AppConfig:
 
     Loads up to three YAML files in ascending priority order and deep-merges
     them before validating the result as an :class:`AppConfig`.  The
-    ``_source_paths`` private attribute on the returned instance is populated
-    with the paths of all files that were actually found and loaded (in
-    priority order), so that ``_cmd_config`` can display them without
-    re-discovering sources.
+    ``source_paths`` field on the returned instance holds the paths of all
+    files that were actually found and loaded (in priority order), so that
+    ``_cmd_config`` can display them without re-discovering sources.
 
     Priority order (lowest → highest):
 
@@ -1135,7 +1114,7 @@ def load_app_config(*, default_only: bool = False) -> AppConfig:
             must not be affected by the developer's local configuration.
 
     Returns:
-        A fully validated :class:`AppConfig` instance with ``_source_paths``
+        A fully validated :class:`AppConfig` instance with ``source_paths``
         populated.
 
     Raises:
@@ -1179,5 +1158,5 @@ def load_app_config(*, default_only: bool = False) -> AppConfig:
             _logger.debug("CWD config absent (skipped): %s", cwd_config)
 
     config = AppConfig.model_validate(merged)
-    config._source_paths = source_paths
+    config.source_paths = source_paths
     return config

@@ -182,6 +182,8 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
+**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). Still open in this family: `Strategy.FINGERPRINT_EXCLUDED_FIELDS` (see 200), `_inject_codec_names`, `_base_ffprobe_fields`, `call_kwargs`.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.
@@ -1212,20 +1214,6 @@ Consideration 2026-12-06, from the review of the quality-search branch (see 181)
 **Against / to settle:** Requirement 1.2 pins the signature under "the current contract", so this is a spec amendment (requirements, design, tasks). `CodecConfig` is mutable (`Strategy` is frozen and holds it) — the search should keep deriving its grid at construction and not retain the object. `CodecConfig` cannot be built from a grid alone: `name`, `quality_label`, `default_preset` and a matching `presets` are required, so the property tests, which generate grids, need a codec builder. No import cycle: `pyqenc.quality` already imports from `pyqenc.models`, and `models` does not import `quality`.
 
 **Open:** a `Strategy` argument would only be unwrapped to its `codec`. Validation stays in the config layer either way; the search keeps assertions for its own contract.
-
----
-
-## 183. A misplaced config block is silently ignored; the architecture example shows a codec block un-nested
-
-Found 2026-12-06 while reproducing 181.
-
-**Reproduce:** a user-layer `pyqenc.yaml` holding a codec block at the top level (`h265-10bit:` with its fields) loads without a message and changes nothing. Codecs live under `codecs:`.
-
-**Cause:** the config models do not forbid unknown keys (pydantic's default is to ignore them).
-
-**Related:** the "Codec quality configuration" example in `docs/architecture.md` shows exactly that shape — `# In config.yaml — example for h265-10bit`, then the codec block at the top level. Its values were updated on the quality-search branch; its nesting was not.
-
-**Open:** reject unknown keys (`extra="forbid"`), warn on them, or only fix the example.
 
 ---
 

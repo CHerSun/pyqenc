@@ -22,10 +22,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-from pydantic import BaseModel
-
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import CROP_SOURCE_DETECTED, CROP_SOURCE_MANUAL, TEMP_SUFFIX
 from pyqenc.models import (
     CropParams,
@@ -62,7 +61,7 @@ from pyqenc.utils.yaml_utils import load_model, save_model
 # probe.yaml — the slow-facet sidecar (re-homed, Req 21)
 # ---------------------------------------------------------------------------
 
-class ProbeSidecar(BaseModel):
+class ProbeSidecar(Model):
     """Sidecar model for ``probe.yaml`` (the slow facet).
 
     Written by ``ProbePhase`` after resolving frame count, crop, and the

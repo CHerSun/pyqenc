@@ -52,8 +52,8 @@ from pathlib import Path
 from typing import Protocol
 
 import yaml
-from pydantic import BaseModel
 
+from pyqenc.base_model import Model
 from pyqenc.constants import DOTTED_KEY_SEPARATOR
 
 logger = logging.getLogger(__name__)
@@ -173,7 +173,7 @@ class ConvergenceUpdate:
 # ---------------------------------------------------------------------------
 
 
-class AttemptStats(BaseModel):
+class AttemptStats(Model):
     """Per-strategy attempt count statistics."""
 
     total:  int
@@ -183,7 +183,7 @@ class AttemptStats(BaseModel):
     stddev: float  # population stddev, rounded to 1 decimal place
 
 
-class ConvergenceStats(BaseModel):
+class ConvergenceStats(Model):
     """Quality convergence statistics for a single encoding strategy."""
 
     strategy: str
@@ -191,7 +191,7 @@ class ConvergenceStats(BaseModel):
     attempts: AttemptStats
 
 
-class TopLevelEntry(BaseModel):
+class TopLevelEntry(Model):
     """A single row in the top-level (wall-clock) time distribution list."""
 
     key:      str  # e.g. "encoding"
@@ -200,7 +200,7 @@ class TopLevelEntry(BaseModel):
     percent:  str  # "X.X%" relative to grand total
 
 
-class DottedEntry(BaseModel):
+class DottedEntry(Model):
     """A single row in a dotted-key breakdown group."""
 
     key:      str  # e.g. "encoding.h265"
@@ -209,7 +209,7 @@ class DottedEntry(BaseModel):
     percent:  str  # "X.X%" relative to prefix total
 
 
-class DottedGroup(BaseModel):
+class DottedGroup(Model):
     """All dotted keys sharing the same last-dot prefix."""
 
     prefix_seconds:  int              # sum of all sibling dotted key seconds
@@ -217,7 +217,7 @@ class DottedGroup(BaseModel):
     breakdown:       list[DottedEntry]  # sorted descending by seconds, zeros omitted
 
 
-class TimeDistribution(BaseModel):
+class TimeDistribution(Model):
     """Two-tier time distribution section of the metrics report."""
 
     total_seconds:  int                    # grand total wall-clock seconds
@@ -226,7 +226,7 @@ class TimeDistribution(BaseModel):
     dotted:         dict[str, DottedGroup] # keyed by prefix string
 
 
-class AppMetrics(BaseModel):
+class AppMetrics(Model):
     """Top-level model serialised to ``metrics.yaml`` (the app-metrics dump).
 
     Wall-vs-sub-time invariant: top-level entries are wall-clock spans owned

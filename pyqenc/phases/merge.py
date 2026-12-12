@@ -22,10 +22,11 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
     APPROXIMATE_INDICATOR_SYMBOL,
@@ -99,7 +100,7 @@ lazy from pyqenc.utils.visualization import QualityMeasurer, create_quality_plot
 # merge.yaml replay aggregate
 # ---------------------------------------------------------------------------
 
-class _MergedSidecarBase(BaseModel):
+class _MergedSidecarBase(Model):
     """The common fields of both merged-output sidecar variants (Req 27).
 
     The per-output acceptance record, written next to each merged output
@@ -176,7 +177,7 @@ def load_merged_output_sidecar(sidecar_path: Path) -> MergedOutputSidecar | None
     return load_model(sidecar_path, _MERGED_OUTPUT_ADAPTER)
 
 
-class MergeSidecar(BaseModel):
+class MergeSidecar(Model):
     """``merge.yaml`` — the summary-replay aggregate ONLY.
 
     The per-output sidecars are the acceptance records (Req 28): this file

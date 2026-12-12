@@ -20,8 +20,9 @@ marks exist only at render time — persisted rows stay absolute facts.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
+from pyqenc.base_model import Model
 from pyqenc.models import QualityTarget
 from pyqenc.quality_metrics import (
     FIXED_COMPARISON_PAIRS,
@@ -83,7 +84,7 @@ SUB_COLUMN_SEPARATOR = " | "
 # The persisted row shape (Req 1.3)
 # ---------------------------------------------------------------------------
 
-class StrategyRow(BaseModel):
+class StrategyRow(Model):
     """One per-strategy row of a comparison table — THE persisted shape.
 
     Breadth is the per-phase caveat (Req 6.8): optimization rows carry the

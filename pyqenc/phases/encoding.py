@@ -18,10 +18,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector, ConvergenceUpdate
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
     APPROXIMATE_INDICATOR_SYMBOL,
@@ -109,7 +110,7 @@ lazy from pyqenc.utils.visualization import QualityMeasurer
 # Per-attempt / winner sidecars (re-homed, Req 21)
 # ---------------------------------------------------------------------------
 
-class AttemptSidecar(BaseModel):
+class AttemptSidecar(Model):
     """Per-attempt sidecar (``<chunk>.q<quality>.yaml`` — the attempt stem swap).
 
     The INTERNAL intermediate record — the main investment: an encoding
@@ -170,7 +171,7 @@ class AttemptSidecar(BaseModel):
     metrics:     MeasuredMetricsYaml = Field(default_factory=MeasuredMetrics)
 
 
-class WinnerSidecar(BaseModel):
+class WinnerSidecar(Model):
     """Winner result sidecar (``<chunk_id>.yaml`` — the winner stem swap).
 
     The EXTERNAL artifact record: written when the quality search for a
@@ -229,7 +230,7 @@ logger = logging.getLogger(__name__)
 # encoding.yaml — the replay aggregate (no keys; Req 24/61)
 # ---------------------------------------------------------------------------
 
-class LimiterSummaryRow(BaseModel):
+class LimiterSummaryRow(Model):
     """One winning-limiter row of the encoding summary table (persisted form).
 
     Purely presentational data for ``encoding.yaml`` — rebuilt from the
@@ -258,7 +259,7 @@ class LimiterSummaryRow(BaseModel):
     med_quality:      DecimalYaml
 
 
-class LimiterSummary(BaseModel):
+class LimiterSummary(Model):
     """One strategy group of the encoding summary table (persisted form)."""
 
     strategy: str
@@ -266,7 +267,7 @@ class LimiterSummary(BaseModel):
     rows:     list[LimiterSummaryRow]
 
 
-class EncodingSidecar(BaseModel):
+class EncodingSidecar(Model):
     """``encoding.yaml`` — the replay aggregate (aggregates only, no keys).
 
     ``summary`` is the winning-limiter table (presentational — target-gated;

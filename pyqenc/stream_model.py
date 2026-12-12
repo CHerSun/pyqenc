@@ -44,7 +44,6 @@ from typing import Annotated, Self
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -52,6 +51,7 @@ from pydantic import (
 )
 
 from pyqenc.audio.layout import ChannelLayout
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     AFORMAT_STREAM_RESTORE,
     ARESAMPLE_STREAM_RESTORE,
@@ -122,7 +122,7 @@ DecimalYaml = Annotated[
 # Req 1 — File
 # ---------------------------------------------------------------------------
 
-class File(BaseModel):
+class File(Model):
     """A located file plus its cheap facts — no content identity.
 
     The base record for every file we reference without probing it:
@@ -170,7 +170,7 @@ class ProbedFile(File):
 # Req 2 — Stream infos (fast facet) and the generic Stream base
 # ---------------------------------------------------------------------------
 
-class StreamInfo(BaseModel):
+class StreamInfo(Model):
     """Container-level properties every stream carries (the fast facet).
 
     The placement pair (``start_timestamp`` / ``duration_seconds``) is
@@ -497,7 +497,7 @@ class AttachmentStreamInfo(StreamInfo):
         )
 
 
-class Stream[InfoT: StreamInfo](BaseModel):
+class Stream[InfoT: StreamInfo](Model):
     """A stream inside a container: a :class:`File` composed with its info.
 
     The generic base earns its keep three ways: ``as_input()`` (the
@@ -675,7 +675,7 @@ def _format_display_name(
 # Req 3 — Extended video stream (slow facet)
 # ---------------------------------------------------------------------------
 
-class ExtendedVideoStream(BaseModel):
+class ExtendedVideoStream(Model):
     """A video stream carrying the slow facet: frame count, crop, and scale.
 
     The type every downstream video phase accepts — demanding it via the type
@@ -706,7 +706,7 @@ class ExtendedVideoStream(BaseModel):
 # Req 4 — Chunk (timestamp window)
 # ---------------------------------------------------------------------------
 
-class VideoStreamChunk(BaseModel):
+class VideoStreamChunk(Model):
     """An extended video stream bounded by a ``[start, end)`` timestamp window.
 
     Positioning works uniformly for CFR and VFR — no frame-index arithmetic
@@ -794,7 +794,7 @@ class VideoStreamChunk(BaseModel):
 # Req 14 — Encoded attempt as a stream
 # ---------------------------------------------------------------------------
 
-class EncodedChunk(BaseModel):
+class EncodedChunk(Model):
     """An encoding attempt: the attempt file's own video as a stream.
 
     Path, size and frame count are read through ``stream.file`` /
@@ -852,7 +852,7 @@ class EncodedChunk(BaseModel):
 # Artifact payload entities (spec ``2026-09-28 artifact-model``)
 # ---------------------------------------------------------------------------
 
-class Chapters(BaseModel):
+class Chapters(Model):
     """The container's chapter edition — an extraction payload, not a stream.
 
     Container-level (no ``track_id``, no ``-map`` selector). Its file name is
@@ -869,7 +869,7 @@ class Chapters(BaseModel):
     file: File
 
 
-class AudioOutput(BaseModel):
+class AudioOutput(Model):
     """One processed (track, chain) output — the audio phase's payload.
 
     Composes the source audio stream with the producing chain's identity; the
@@ -901,7 +901,7 @@ class AudioOutput(BaseModel):
         return sanitize_filesystem_text(self.display_name())
 
 
-class MergedVideo(BaseModel):
+class MergedVideo(Model):
     """One merged output per strategy — the merge phase's payload.
 
     Composes the strategy with the source identity needed for naming plus the

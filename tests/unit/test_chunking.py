@@ -563,12 +563,11 @@ class TestChunkingPhaseLifecycle:
         assert sidecar is not None
         assert sidecar.min_scene_length == 30
 
-    def test_sidecar_with_the_retired_mode_key_is_reused(self, tmp_path):
-        """Bug prevented: every run started before chunking's ``mode`` key
-        was retired re-detecting — a decode of the whole source for a
-        boundary set that is still current — because the persisted key
-        failed validation. A ``mode`` on disk is ignored: the boundaries
-        load and the phase returns REUSED."""
+    def test_sidecar_with_an_unknown_key_is_rejected_and_redetected(self, tmp_path):
+        """Bug guarded: a sidecar key the model does not declare was dropped
+        silently, so a file from another format loaded with part of its
+        content unverified, and hand-written fixtures drifted from the model
+        with no signal. Such a sidecar is rejected and chunking re-detects."""
         work_dir = tmp_path / "work"
         work_dir.mkdir(parents=True)
         _write_pts_index(work_dir)
@@ -576,7 +575,7 @@ class TestChunkingPhaseLifecycle:
         with fake_decode(_step_trace()):
             phase.run(dry_run=False)
 
-        # The key every sidecar written before the retirement carries.
+        # A key ChunkingSidecar does not declare.
         sidecar_path = work_dir / "chunking.yaml"
         data = yaml.safe_load(sidecar_path.read_text(encoding="utf-8"))
         data["mode"] = "fast"
@@ -586,6 +585,6 @@ class TestChunkingPhaseLifecycle:
         with fake_decode(_step_trace()):
             result = phase2.run(dry_run=False)
 
-        assert FakeSceneManager.decodes == 0
-        assert result.outcome == PhaseOutcome.REUSED
+        assert FakeSceneManager.decodes == 1, "a sidecar with an unknown key must not be reused"
+        assert result.outcome == PhaseOutcome.COMPLETED
         assert [a.payload.frame_count for a in result.chunks] == [320, 320]

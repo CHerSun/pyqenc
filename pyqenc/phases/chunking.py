@@ -22,13 +22,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel
 lazy from scenedetect import ContentDetector, SceneManager, StatsManager
 lazy from scenedetect.backends.opencv import VideoStreamCv2
 lazy from scenedetect.common import FrameTimecode
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import HAMPEL_LOOKBACK
 from pyqenc.models import (
     ArtifactState,
@@ -63,7 +63,7 @@ logger = logging.getLogger(__name__)
 # Sidecar models
 # ---------------------------------------------------------------------------
 
-class SceneRecord(BaseModel):
+class SceneRecord(Model):
     """One persisted scene boundary.
 
     Attributes:
@@ -80,7 +80,7 @@ class SceneRecord(BaseModel):
     frame:             int
 
 
-class ChunkingSidecar(BaseModel):
+class ChunkingSidecar(Model):
     """The ``chunking.yaml`` slice: scene boundaries + the detection key.
 
     Chunk windows are derived from these boundaries plus the stream duration

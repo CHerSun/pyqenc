@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Self
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from pyqenc.app_config import AppConfig, SelectEntry
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
@@ -30,6 +30,7 @@ from pyqenc.audio.chain import (
     resolve_chain,
 )
 from pyqenc.audio.select import resolve_selection
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     AUDIO_OUTPUT_DIR,
     FAILURE_SYMBOL_MINOR,
@@ -76,7 +77,7 @@ class AudioPhaseResult(PhaseResult):
     outputs: list[Artifact[AudioOutput]] = field(default_factory=list)
 
 
-class AudioSidecar(BaseModel):
+class AudioSidecar(Model):
     """Sidecar model for ``audio.yaml``.
 
     Records the committed **intent** per chain (its identity token), keyed

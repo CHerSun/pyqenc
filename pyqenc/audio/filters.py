@@ -1,7 +1,7 @@
 """Self-contained audio filter classes: config-loaded params plus behaviour.
 
 Each filter is ONE Pydantic class owning its ``type`` tag, its parameters
-(fields, ``extra="forbid"`` so invalid params raise at config load), and its
+(fields; an unknown parameter fails at config load), and its
 realisation behaviour via the single stateless contract
 :meth:`_FilterInstanceBase.resolve` — including its pass count and, for
 two-pass filters, how it scrapes the measured value out of a measurement
@@ -39,17 +39,18 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from pyqenc.audio.layout import ChannelLayout
 from pyqenc.audio.matrices import DOWNMIX_FORMAT, DOWNMIX_MATRICES, layout_channels
+from pyqenc.base_model import Model
 from pyqenc.utils.ffmpeg_runner import FFmpegRunResult
 
 # ---------------------------------------------------------------------------
 # Terminal output target
 # ---------------------------------------------------------------------------
 
-class EncodeParams(BaseModel):
+class EncodeParams(Model):
     """The terminal output format a chain resolves to.
 
     Carries the codec, the per-channel bitrate (scaled by the output channel
@@ -101,8 +102,8 @@ class FilterStep:
     output_format: EncodeParams | None = None
 
 
-class _FilterInstanceBase(BaseModel, ABC):
-    """Base of every audio filter class: shared validation config + ``resolve``.
+class _FilterInstanceBase(Model, ABC):
+    """Base of every audio filter class: frozen config + ``resolve``.
 
     A filter object is **stateless and re-entrant**: it holds only its
     validated fields (the config palette entry) and is reused across every
@@ -110,7 +111,7 @@ class _FilterInstanceBase(BaseModel, ABC):
     fields arrives via ``last_output`` — never stored on the instance.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(frozen=True)
 
     @abstractmethod
     def resolve(
