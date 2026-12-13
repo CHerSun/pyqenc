@@ -240,31 +240,28 @@ class StreamInfo(Model):
         return hours * 3600 + minutes * 60 + seconds
 
     @classmethod
-    def _base_ffprobe_fields(cls, raw: dict) -> dict:
-        """The container-level fields every stream carries, from one ffprobe dict."""
-        tags = cls._tags_of(raw)
-        return {
-            "track_id":         int(raw.get("index", -1)),
-            "codec_name":       raw.get("codec_name"),
-            "language":         tags.get("language"),
-            "title":            tags.get("title") or tags.get("TITLE"),
-            "start_timestamp":  cls._float_or_none(raw.get("start_time")),
-            "duration_seconds": (
-                cls._float_or_none(raw.get("duration"))
-                if raw.get("duration") is not None
-                else cls._duration_from_tags(tags)
-            ),
-        }
-
-    @classmethod
     def from_ffprobe(cls, raw: dict) -> Self:
         """Build the info slice from one ffprobe stream dict.
 
         The info classes own their external-data mapping: ffprobe dicts become
-        typed fields exactly once, here. Subclasses extend with their own
-        fields.
+        typed fields exactly once, here. This method covers the fields every
+        stream carries. A subclass adds its own in one constructor call that
+        takes this instance's fields — ``cls(**base.__dict__, …)`` — so a field
+        of the base is never spelled again.
         """
-        return cls(**cls._base_ffprobe_fields(raw))
+        tags = cls._tags_of(raw)
+        return cls(
+            track_id         = int(raw.get("index", -1)),
+            codec_name       = raw.get("codec_name"),
+            language         = tags.get("language"),
+            title            = tags.get("title") or tags.get("TITLE"),
+            start_timestamp  = cls._float_or_none(raw.get("start_time")),
+            duration_seconds = (
+                cls._float_or_none(raw.get("duration"))
+                if raw.get("duration") is not None
+                else cls._duration_from_tags(tags)
+            ),
+        )
 
 
 class VideoStreamInfo(StreamInfo):
@@ -360,8 +357,9 @@ class VideoStreamInfo(StreamInfo):
                 pass
 
         width, height = raw.get("width"), raw.get("height")
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             fps          = float(fps_fraction) if fps_fraction is not None else None,
             fps_fraction = fps_fraction,
             resolution   = f"{width}x{height}" if width and height else None,
@@ -404,8 +402,9 @@ class AudioStreamInfo(StreamInfo):
         elif channels := raw.get("channels"):
             layout = ChannelLayout.parse(f"{channels}.0")
         sample_rate = cls._float_or_none(raw.get("sample_rate"))
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             layout        = layout,
             sample_rate   = int(sample_rate) if sample_rate is not None else None,
             sample_format = raw.get("sample_fmt"),
@@ -449,8 +448,9 @@ class SubtitleStreamInfo(StreamInfo):
     @classmethod
     def from_ffprobe(cls, raw: dict) -> Self:
         """Build from one ffprobe subtitle stream dict (forced flag from disposition)."""
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             is_forced=(raw.get("disposition") or {}).get("forced") == 1,
         )
 
@@ -487,9 +487,10 @@ class AttachmentStreamInfo(StreamInfo):
         attachments — the numbering mkvextract/mkvmerge key on. The
         enumerator walking the streams in file order assigns it.
         """
-        tags = StreamInfo._tags_of(raw)
+        tags = cls._tags_of(raw)
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             attachment_id = attachment_id,
             codec_type    = raw.get("codec_type", ""),
             mimetype      = tags.get("mimetype"),

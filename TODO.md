@@ -182,7 +182,7 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
-**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). Still open in this family: `_inject_codec_names`, `_base_ffprobe_fields`, `call_kwargs`.
+**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). Still open in this family: `_inject_codec_names`, `call_kwargs`.
 
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
