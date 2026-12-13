@@ -1350,7 +1350,46 @@ See also 198.
 
 ---
 
-## Last known = 199
+## 200. Fingerprinting depth traversal
+
+Currently fingerprinting tries to hash everything directly. This makes say `class Strategy(BaseModel):` to own knowledge of what not to fingerprint in `codec`:
+
+```
+    FINGERPRINT_EXCLUDED_FIELDS: ClassVar[frozenset[str]] = frozenset({
+        "codec.default_quality",
+        "codec.quality_range",
+        "codec.quality_granularity",
+        "codec.quality_max_step",
+        "codec.name",
+        "codec.default_preset",
+        "codec.presets",
+        "codec.quality_label",
+    })
+```
+
+And this is a direct breach of knowledge. `CodecConfig` should know that and own that, once. Not `Strategy`. 
+A proper approach looks to traverse inside classes and ask them - either for fingerprint-able content or for a ready fingerprint hash (that is to be incorporated into a full hash).
+But this approach spreads like a spider. So there is also a question of containment.
+
+---
+
+## 201. Selector formatting
+
+Selectors are currently printed as dumb text:
+
+```log
+2026-12-13 21:01 [INFO] Selector:
+2026-12-13 21:01 [INFO]   for=lang=ru  exclude=comment|коммент  prefer: dub|дубляж
+2026-12-13 21:01 [INFO]   for=lang=en  exclude=comment  prefer: ch=7.1, ch=5.1
+2026-12-13 21:01 [INFO]   for=lang=fr  exclude=comment  prefer: ch=7.1, ch=5.1
+2026-12-13 21:01 [INFO]   for=lang=j[pa]  exclude=comment  prefer: ch=7.1, ch=5.1
+```
+
+Instead should be formatted as a simple table with columns found, like "for", "exclude", "prefer" here. Maybe "prefer" being multiline.
+
+---
+
+## Last known = 201
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
