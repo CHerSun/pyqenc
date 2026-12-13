@@ -182,7 +182,7 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
-**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). Still open in this family: `Strategy.FINGERPRINT_EXCLUDED_FIELDS` (see 200), `_inject_codec_names`, `_base_ffprobe_fields`, `call_kwargs`.
+**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). Still open in this family: `_inject_codec_names`, `_base_ffprobe_fields`, `call_kwargs`.
 
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
@@ -1347,29 +1347,6 @@ Found 2026-12-11 with the hard-targets-only budget (198): the budget is built fr
 Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
 
 See also 198.
-
----
-
-## 200. Fingerprinting depth traversal
-
-Currently fingerprinting tries to hash everything directly. This makes say `class Strategy(BaseModel):` to own knowledge of what not to fingerprint in `codec`:
-
-```
-    FINGERPRINT_EXCLUDED_FIELDS: ClassVar[frozenset[str]] = frozenset({
-        "codec.default_quality",
-        "codec.quality_range",
-        "codec.quality_granularity",
-        "codec.quality_max_step",
-        "codec.name",
-        "codec.default_preset",
-        "codec.presets",
-        "codec.quality_label",
-    })
-```
-
-And this is a direct breach of knowledge. `CodecConfig` should know that and own that, once. Not `Strategy`. 
-A proper approach looks to traverse inside classes and ask them - either for fingerprint-able content or for a ready fingerprint hash (that is to be incorporated into a full hash).
-But this approach spreads like a spider. So there is also a question of containment.
 
 ---
 

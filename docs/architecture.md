@@ -568,6 +568,7 @@ All models are Pydantic and derive from `Model` (`pyqenc/base_model.py`), which 
 
 - Validation runs on construction, on attribute assignment and on `copy.replace()` — an instance is changed only through `copy.replace()`, whose keyword names are the field names.
 - A field the model does not declare is an error, in constructor keywords and in YAML alike: a typo in a config key or in a sidecar key fails loudly instead of doing nothing.
+- A fingerprint is taken from `identity_dump_json()`: the canonical JSON without the fields marked `FingerprintExcluded`, on the model itself and on a model it holds directly. The mark sits on the field's own definition; nothing elsewhere lists field names.
 
 | Model | Purpose |
 |-------|---------|
@@ -580,7 +581,7 @@ All models are Pydantic and derive from `Model` (`pyqenc/base_model.py`), which 
 | `Fingerprint` | The identity-comparison value type: `{size, token}` — token REQUIRED, authoritative; size an optional belt. Hash tokens only; canonical dumps are never persisted |
 | `EncodedChunk` | A winning attempt as a stream, composed with its chunk and strategy; owns both compose-only name families (attempt `<chunk>.q<q>.*`, winner `<chunk>.*`) — the quality value is a sidecar fact, never a payload field |
 | `Chapters` / `AudioOutput` / `MergedVideo` | Artifact payloads: the chapter edition, one (track, chain) audio output, one merged output — `MergedVideo` owns its output-name family incl. the per-strategy fixed-quality suffix |
-| `Strategy` | Encoding strategy (`display_name()`/`safe_name()`/`fingerprint` triple, codec config, resolved ffmpeg args) |
+| `Strategy` | Encoding strategy (`display_name()`/`safe_name()`/`fingerprint` triple, codec config, resolved ffmpeg args); its `fingerprint` covers what reaches the encoder — the codec's search-steering parameters and config metadata are marked `FingerprintExcluded` |
 | `QualityTarget` | Quality constraint: the metric-statistic pair (`identity`) + threshold value; `display_name()` is the typed form (`vmaf-min:~94.9`) |
 | `MetricStatKey` | The metric × statistic identity: `display_name()` is the one name (`vmaf-min`), composed from the metric's and statistic's display names; `parse` is its tolerant inverse for external input (owned by `pyqenc/quality_metrics.py`) |
 | `MeasuredMetrics` / `TargetedMetrics` | The map roles: the full measured set and its narrowed subset; narrowing goes through `narrowed_to` / the plan's `targeted()` front |

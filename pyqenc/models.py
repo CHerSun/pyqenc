@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from pyqenc.base_model import Model
+from pyqenc.base_model import FingerprintExcluded, Model
 from pyqenc.constants import (
     DOWN_ARROW,
     FINGERPRINT_DIGEST_SIZE_BYTES,
@@ -438,65 +438,22 @@ class Strategy(Model):
     codec:        CodecConfig
     profile_args: list[str]
 
-    FINGERPRINT_EXCLUDED_FIELDS: ClassVar[frozenset[str]] = frozenset({
-        "codec.default_quality",
-        "codec.quality_range",
-        "codec.quality_granularity",
-        "codec.quality_max_step",
-        "codec.name",
-        "codec.default_preset",
-        "codec.presets",
-        "codec.quality_label",
-    })
-    """Model fields excluded from the identity fingerprint (dotted paths).
-
-    The exclusion set is the quality-PROPOSAL domain — the search's steering
-    parameters, not product identity: ``default_quality`` is the starting
-    point, ``quality_range`` / ``quality_granularity`` /
-    ``quality_max_step`` bound and quantize which quality values get
-    PROPOSED. An attempt at a given quality is the same product whatever
-    proposals produced it (the quality value is the attempt's cache key),
-    so a proposal-domain change — notably the ``-q`` CLI override, which
-    rewrites the effective range — must not flip the fingerprint into the
-    fatal band; the fixed-quality map (fixed mode's key) and the mode tag
-    own quality-change invalidation. Found live 2026-10-09: a search→fixed
-    ``-q`` toggle fired the per-strategy catastrophic fatal and demanded
-    ``--force`` to wipe attempts that were perfectly valid products.
-    Plus the codec CONFIG-METADATA domain — fields that never reach the
-    encoder command: ``default_preset`` (the command carries the resolved
-    ``preset``), ``presets`` (the legal-value list, validation-only),
-    ``quality_label`` (display-only). The
-    set is declared here, next to what it excludes; every other field
-    participates by default (fail-safe: future fields over-invalidate
-    rather than slip through)."""
-
     @property
     def fingerprint(self) -> Fingerprint:
-        """The strategy's resolved-args identity: hash of the canonical dump
-        minus :attr:`FINGERPRINT_EXCLUDED_FIELDS`.
+        """The strategy's resolved-args identity: hash of :meth:`identity_dump_json`.
 
-        Opaque — the dump itself is never persisted, and the token is never
-        re-validated into a ``Strategy`` (it omits ``default_quality``, a
-        required field, by construction). Consumers persist it and compare
-        with ``==`` — no model-shape knowledge at any comparison site.
-        Joining the name family: display/safe/fingerprint.
+        The codec's proposal domain and config metadata are left out by their
+        marks on ``CodecConfig``; the preset, the profile args and what reaches
+        the encoder take part. Opaque — the dump itself is never persisted,
+        and the token is never re-validated into a ``Strategy`` (it omits
+        fields a ``Strategy`` requires, by construction). Consumers persist it
+        and compare with ``==`` — no model-shape knowledge at any comparison
+        site. Joining the name family: display/safe/fingerprint.
 
         Returns:
             The strategy's identity fingerprint (token-only, no belt).
         """
-        return fingerprinter.of_text(
-            self.model_dump_json(exclude=self._fingerprint_exclude_spec()),
-        )
-
-    @classmethod
-    def _fingerprint_exclude_spec(cls) -> dict[str, set[str]]:
-        """Translate the dotted exclusion paths into pydantic's nested form."""
-        spec: dict[str, set[str]] = {}
-        for path in cls.FINGERPRINT_EXCLUDED_FIELDS:
-            parent, _, leaf = path.rpartition(".")
-            assert parent, f"only dotted paths are declared: {path!r}"
-            spec.setdefault(parent, set()).add(leaf)
-        return spec
+        return fingerprinter.of_text(self.identity_dump_json())
 
     @field_validator("preset", "profile", mode="before")
     @classmethod
@@ -901,6 +858,19 @@ def quality_alignment_error(
 class CodecConfig(Model):
     """Configuration for a video codec.
 
+    Two groups of fields are marked :class:`~pyqenc.base_model.FingerprintExcluded`:
+    a strategy's fingerprint (``Strategy.fingerprint``) ignores them.
+    ``default_quality``, ``quality_range``, ``quality_granularity`` and
+    ``quality_max_step`` only steer which quality values the search proposes —
+    an attempt at a given quality is the same product whichever proposals led
+    to it, so a narrowed range (a profile's, or the ``-q`` override) must not
+    invalidate attempts. A changed quality is caught where it matters: a
+    fixed run records the quality it used, and the mode tag tells a fixed run
+    from a searched one. ``name``, ``default_preset``, ``presets`` and
+    ``quality_label`` never reach the encoder command. Everything else —
+    ``resolution_granularity``, ``pre_input_args``, ``encoder_args`` — is the
+    product.
+
     Attributes:
         name:            Codec identifier (e.g., ``'h264-8bit'``, ``'h265-10bit'``).
         default_quality: Default quality parameter value for this codec.
@@ -948,17 +918,17 @@ class CodecConfig(Model):
         presets:         List of presets supported by this encoder.
     """
 
-    name:                str
-    quality_label:       str
-    quality_granularity: Decimal
-    quality_range:       tuple[Decimal, Decimal]
-    default_quality:     Decimal
-    default_preset:      str
-    resolution_granularity: int          = 2
-    quality_max_step:    Decimal|None   = None
-    presets:             list[str]      = Field(default_factory=list)
-    pre_input_args:      list[str]      = Field(default_factory=list)
-    encoder_args:        list[str]      = Field(default_factory=list)
+    name:                   Annotated[str, FingerprintExcluded]
+    quality_label:          Annotated[str, FingerprintExcluded]
+    quality_granularity:    Annotated[Decimal, FingerprintExcluded]
+    quality_range:          Annotated[tuple[Decimal, Decimal], FingerprintExcluded]
+    default_quality:        Annotated[Decimal, FingerprintExcluded]
+    default_preset:         Annotated[str, FingerprintExcluded]
+    resolution_granularity: int                                   = 2
+    quality_max_step:       Annotated[Decimal | None, FingerprintExcluded] = None
+    presets:                Annotated[list[str], FingerprintExcluded]    = Field(default_factory=list)
+    pre_input_args:         list[str]                              = Field(default_factory=list)
+    encoder_args:           list[str]                              = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_default_preset(self) -> Self:
