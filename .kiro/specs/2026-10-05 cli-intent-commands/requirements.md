@@ -237,6 +237,10 @@ source.mkv --exclude "video-" -y`).
 
 **Req 10 — Declarative subcommand table (§95).**
 
+> Superseded 2026-12-14 (TODO §89): every subcommand now owns its run — its own
+> builder and its own handler calling the api entry point with keyword arguments.
+> The spec table and the shared pipeline handler are gone; behavior is unchanged.
+
 - The pipeline commands shall be driven by one command handler over a
   declarative spec table (name, help, api runner, argument groups, output
   flavor), and parser construction shall loop over that table.

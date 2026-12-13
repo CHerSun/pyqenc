@@ -7,11 +7,9 @@ import os
 import shutil
 import signal
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Literal
 
 import pyqenc
 from pyqenc.api import (
@@ -39,7 +37,6 @@ from pyqenc.models import (
     ScaleMode,
     ScaleSpec,
 )
-from pyqenc.runner import RunResult
 from pyqenc.utils.ffmpeg_runner import kill_all_ffmpeg
 from pyqenc.utils.log_format import fmt_key_value_table
 from pyqenc.utils.logging import setup_logging
@@ -501,92 +498,61 @@ def _build_plan(args: argparse.Namespace, config: AppConfig) -> EncodingPlan:
 # Subcommand definitions
 # ---------------------------------------------------------------------------
 
-_Flavor = Literal["plain", "auto_table", "files"]
-
-_ARG_GROUP_ADDERS: dict[str, Callable[[argparse.ArgumentParser], None]] = {
-    "pipeline":    _add_pipeline_arguments,
-    "filter":      _add_filter_arguments,
-    "crop":        _add_crop_arguments,
-    "chunking":    _add_chunking_arguments,
-    "concurrency": _add_concurrency_argument,
-    "quality":     _add_quality_arguments,
-}
-"""The argument-group vocabulary: group name → the existing `_add_*` helper.
-
-Membership doubles as intent: the `crop` group present means the run resolves
-crop parameters; the `quality` group present means it resolves a plan."""
-
-
-@dataclass(frozen=True, kw_only=True)
-class _SubcommandSpec:
-    """One intent command's declarative definition (2026-10-05 cli-intent-commands).
-
-    Attributes:
-        name:       Subcommand name.
-        help:       One-line help.
-        banner:     The "Starting <banner>" log line's subject.
-        noun:       Success/failure message noun ("Pipeline", "Video
-                    processing", ...).
-        runner:     The api entry point called with the assembled run inputs
-                    (plan/crop_params kwargs included only when their groups
-                    are present — the api signatures are honest about what
-                    each intent consumes).
-        arg_groups: Ordered argument-group names from `_ARG_GROUP_ADDERS`.
-        flavor:     Output flavor — "plain", "auto_table" (the pre-run
-                    key-value display), or "files" (post-success output-file
-                    listing).
-    """
-
-    name:       str
-    help:       str
-    banner:     str
-    noun:       str
-    runner:     Callable[..., RunResult]
-    arg_groups: tuple[str, ...]
-    flavor:     _Flavor = "plain"
-
-
-_PIPELINE_SUBCOMMANDS: tuple[_SubcommandSpec, ...] = (
-    _SubcommandSpec(
-        name       = "auto",
-        help       = "Execute the complete pipeline — audio processing and the video chain through the final merge",
-        banner     = "automatic pipeline execution",
-        noun       = "Pipeline",
-        runner     = run_pipeline,
-        arg_groups = ("pipeline", "filter", "crop", "chunking", "concurrency", "quality"),
-        flavor     = "auto_table",
-    ),
-    _SubcommandSpec(
-        name       = "video",
-        help       = "Process the video chain only — probe, chunking, optimization, encoding and merge (no audio work)",
-        banner     = "video processing",
-        noun       = "Video processing",
-        runner     = merge_final,
-        arg_groups = ("pipeline", "filter", "crop", "chunking", "concurrency", "quality"),
-        flavor     = "files",
-    ),
-    _SubcommandSpec(
-        name       = "audio",
-        help       = "Process audio streams only (normalization chains; never touches the video stream)",
-        banner     = "audio processing",
-        noun       = "Audio processing",
-        runner     = process_audio,
-        arg_groups = ("pipeline", "filter", "concurrency"),
-    ),
-)
-
-
-def _create_pipeline_subcommand(
-    subparsers: argparse._SubParsersAction,
-    spec: _SubcommandSpec,
-) -> None:
-    """Create one intent subcommand from its declarative spec."""
-    p = subparsers.add_parser(spec.name, help=spec.help)
+def _add_source_argument(p: argparse.ArgumentParser) -> None:
+    """Add the source video positional that the pipeline and extract commands share."""
     p.add_argument("source", type=LongPath, help="Source MKV video file")
+
+
+def _add_video_chain_arguments(p: argparse.ArgumentParser) -> None:
+    """Add the arguments the video chain consumes on top of the pipeline ones.
+
+    Shared by the `auto` and `video` subcommands: crop, chunking, concurrency
+    and quality.
+    """
+    _add_pipeline_arguments(p)
+    _add_filter_arguments(p)
+    _add_crop_arguments(p)
+    _add_chunking_arguments(p)
+    _add_concurrency_argument(p)
+    _add_quality_arguments(p)
+
+
+def _create_auto_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Create the 'auto' subcommand (the complete pipeline)."""
+    p = subparsers.add_parser(
+        "auto",
+        help="Execute the complete pipeline — audio processing and the video chain through the final merge",
+    )
+    _add_source_argument(p)
     _add_base_arguments(p)
-    for group in spec.arg_groups:
-        _ARG_GROUP_ADDERS[group](p)
-    p.set_defaults(func=_cmd_pipeline, spec=spec)
+    _add_video_chain_arguments(p)
+    p.set_defaults(func=_cmd_auto)
+
+
+def _create_video_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Create the 'video' subcommand (the video chain only)."""
+    p = subparsers.add_parser(
+        "video",
+        help="Process the video chain only — probe, chunking, optimization, encoding and merge (no audio work)",
+    )
+    _add_source_argument(p)
+    _add_base_arguments(p)
+    _add_video_chain_arguments(p)
+    p.set_defaults(func=_cmd_video)
+
+
+def _create_audio_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Create the 'audio' subcommand (audio processing only)."""
+    p = subparsers.add_parser(
+        "audio",
+        help="Process audio streams only (normalization chains; never touches the video stream)",
+    )
+    _add_source_argument(p)
+    _add_base_arguments(p)
+    _add_pipeline_arguments(p)
+    _add_filter_arguments(p)
+    _add_concurrency_argument(p)
+    p.set_defaults(func=_cmd_audio)
 
 
 def _create_extract_subcommand(subparsers: argparse._SubParsersAction) -> None:
@@ -595,7 +561,7 @@ def _create_extract_subcommand(subparsers: argparse._SubParsersAction) -> None:
         "extract",
         help="Materialize streams from the source into standalone files (all kinds, incl. video and audio)",
     )
-    p.add_argument("source", type=LongPath, help="Source MKV video file")
+    _add_source_argument(p)
     _add_base_arguments(p)
     _add_pipeline_arguments(p, cleanup=False)
     _add_filter_arguments(p)
@@ -606,85 +572,162 @@ def _create_extract_subcommand(subparsers: argparse._SubParsersAction) -> None:
 # Command handlers
 # ---------------------------------------------------------------------------
 
-def _cmd_pipeline(args: argparse.Namespace) -> int:
-    """Execute one intent subcommand (the `spec` arrives via set_defaults)."""
+@dataclass(frozen=True, kw_only=True)
+class _VideoRun:
+    """What the `auto` and `video` commands resolve before the video chain runs.
 
-    spec: _SubcommandSpec = args.spec
-    needs_crop = "crop" in spec.arg_groups
-    needs_plan = "quality" in spec.arg_groups
+    Attributes:
+        config:      The assembled application configuration.
+        plan:        The run's resolved encoding plan.
+        crop_params: Manual crop parameters, or ``None`` for automatic cropping.
+        cleanup:     The requested cleanup level.
+    """
 
-    logger.info(f"Starting {spec.banner}")
+    config:      AppConfig
+    plan:        EncodingPlan
+    crop_params: CropParams | None
+    cleanup:     CleanupLevel
+
+
+def _resolve_video_run(args: argparse.Namespace) -> _VideoRun | None:
+    """Resolve what the video chain consumes from the parsed command line.
+
+    Returns:
+        The resolved inputs, or ``None`` when the crop parameters or the
+        configuration are invalid — the reason is logged.
+    """
+    try:
+        crop_params = _resolve_crop_params(args)
+    except ValueError as e:
+        logger.critical(f"Invalid crop parameters: {e}")
+        return None
+    try:
+        config = _build_config(args)
+        plan   = _build_plan(args, config)
+    except ValueError as e:
+        logger.critical(f"Invalid configuration: {e}")
+        return None
+    return _VideoRun(
+        config      = config,
+        plan        = plan,
+        crop_params = crop_params,
+        cleanup     = _parse_cleanup_level(args.cleanup),
+    )
+
+
+def _cmd_auto(args: argparse.Namespace) -> int:
+    """Execute the 'auto' subcommand: audio processing and the video chain through the final merge."""
+    logger.info("Starting automatic pipeline execution")
     logger.info("")
 
-    crop_params: CropParams | None = None
-    if needs_crop:
-        try:
-            crop_params = _resolve_crop_params(args)
-        except ValueError as e:
-            logger.critical(f"Invalid crop parameters: {e}")
+    run = _resolve_video_run(args)
+    if run is None:
+        return 1
+    execute = args.execute
+    strategies = _parse_strategies(getattr(args, "strategies", None))
+    strategy_display = (
+        "using defaults from config file" if strategies is None
+        else ", ".join(s.display_name() for s in run.plan.strategies)
+    )
+    fmt_key_value_table({
+        "Source:":         args.source,
+        "Work directory:": args.work_dir,
+        "Cropping:":       f"manual ({run.crop_params})" if run.crop_params else "automatic",
+        "Scaling:":        (
+            f"{run.plan.scale.mode.value} {run.plan.scale.width}"
+            + (f"x{run.plan.scale.height}" if run.plan.scale.height is not None else "")
+        ) if run.plan.scale is not None else "none",
+        "Strategies:":     strategy_display,
+        "Targets:":        ", ".join(t.display_name() for t in run.plan.targets),
+        "Work mode:":      "DRY-RUN (no changes will be made)" if not execute else "EXECUTE",
+    })
+
+    try:
+        result = run_pipeline(
+            config      = run.config,
+            plan        = run.plan,
+            source      = args.source,
+            work_dir    = args.work_dir,
+            force       = args.force,
+            cleanup     = run.cleanup,
+            no_metrics  = args.no_metrics,
+            dry_run     = not execute,
+            crop_params = run.crop_params,
+        )
+        if result.success:
+            logger.info(f"{SUCCESS_SYMBOL_MAJOR} Pipeline completed successfully")
+            return 0
+        logger.critical(f"{FAILURE_SYMBOL_MAJOR} Pipeline failed: {result.error}")
+        return 1
+    except Exception as e:
+        logger.critical(f"{FAILURE_SYMBOL_MAJOR} Pipeline failed: {e}", exc_info=True)
+        return 1
+
+
+def _cmd_video(args: argparse.Namespace) -> int:
+    """Execute the 'video' subcommand: the video chain only, through the final merge."""
+    logger.info("Starting video processing")
+    logger.info("")
+
+    run = _resolve_video_run(args)
+    if run is None:
+        return 1
+    try:
+        result = merge_final(
+            config      = run.config,
+            plan        = run.plan,
+            source      = args.source,
+            work_dir    = args.work_dir,
+            force       = args.force,
+            cleanup     = run.cleanup,
+            no_metrics  = args.no_metrics,
+            dry_run     = not args.execute,
+            crop_params = run.crop_params,
+        )
+        if not result.success:
+            logger.critical(f"{FAILURE_SYMBOL_MAJOR} Video processing failed: {result.error}")
             return 1
+        files = result.output_files
+        if files:
+            logger.info(f"{SUCCESS_SYMBOL_MAJOR} Video processing completed successfully: {len(files)} file(s)")
+            for path in files:
+                logger.info(f"  {path}")
+        else:
+            logger.info(f"{SUCCESS_SYMBOL_MAJOR} Video processing completed (no new files created)")
+        return 0
+    except Exception as e:
+        logger.critical(f"{FAILURE_SYMBOL_MAJOR} Video processing failed: {e}", exc_info=True)
+        return 1
+
+
+def _cmd_audio(args: argparse.Namespace) -> int:
+    """Execute the 'audio' subcommand: audio processing only."""
+    logger.info("Starting audio processing")
+    logger.info("")
 
     try:
         config = _build_config(args)
-        plan   = _build_plan(args, config) if needs_plan else None
     except ValueError as e:
         logger.critical(f"Invalid configuration: {e}")
         return 1
-    execute = args.execute
     cleanup = _parse_cleanup_level(args.cleanup)
-
-    if spec.flavor == "auto_table":
-        assert plan is not None, "the auto_table flavor resolves the plan"
-        strategies = _parse_strategies(getattr(args, "strategies", None))
-        strategy_display = (
-            "using defaults from config file" if strategies is None
-            else ", ".join(s.display_name() for s in plan.strategies)
-        )
-        fmt_key_value_table({
-            "Source:":         args.source,
-            "Work directory:": args.work_dir,
-            "Cropping:":       f"manual ({crop_params})" if crop_params else "automatic",
-            "Scaling:":        (
-                f"{plan.scale.mode.value} {plan.scale.width}"
-                + (f"x{plan.scale.height}" if plan.scale.height is not None else "")
-            ) if plan.scale is not None else "none",
-            "Strategies:":     strategy_display,
-            "Targets:":        ", ".join(t.display_name() for t in plan.targets),
-            "Work mode:":      "DRY-RUN (no changes will be made)" if not execute else "EXECUTE",
-        })
-
     try:
-        call_kwargs: dict[str, object] = {
-            "config":     config,
-            "source":     args.source,
-            "work_dir":   args.work_dir,
-            "force":      args.force,
-            "cleanup":    cleanup,
-            "no_metrics": args.no_metrics,
-            "dry_run":    not execute,
-        }
-        if needs_plan:
-            call_kwargs["plan"] = plan
-        if needs_crop:
-            call_kwargs["crop_params"] = crop_params
-        result = spec.runner(**call_kwargs)
-
+        result = process_audio(
+            config     = config,
+            source     = args.source,
+            work_dir   = args.work_dir,
+            force      = args.force,
+            cleanup    = cleanup,
+            no_metrics = args.no_metrics,
+            dry_run    = not args.execute,
+        )
         if result.success:
-            if spec.flavor == "files":
-                files = result.output_files
-                if files:
-                    logger.info(f"{SUCCESS_SYMBOL_MAJOR} {spec.noun} completed successfully: {len(files)} file(s)")
-                    for path in files:
-                        logger.info(f"  {path}")
-                else:
-                    logger.info(f"{SUCCESS_SYMBOL_MAJOR} {spec.noun} completed (no new files created)")
-            else:
-                logger.info(f"{SUCCESS_SYMBOL_MAJOR} {spec.noun} completed successfully")
+            logger.info(f"{SUCCESS_SYMBOL_MAJOR} Audio processing completed successfully")
             return 0
-        logger.critical(f"{FAILURE_SYMBOL_MAJOR} {spec.noun} failed: {result.error}")
+        logger.critical(f"{FAILURE_SYMBOL_MAJOR} Audio processing failed: {result.error}")
         return 1
     except Exception as e:
-        logger.critical(f"{FAILURE_SYMBOL_MAJOR} {spec.noun} failed: {e}", exc_info=True)
+        logger.critical(f"{FAILURE_SYMBOL_MAJOR} Audio processing failed: {e}", exc_info=True)
         return 1
 
 
@@ -1026,8 +1069,9 @@ Examples:
         required=True,
     )
 
-    for spec in _PIPELINE_SUBCOMMANDS:
-        _create_pipeline_subcommand(subparsers, spec)
+    _create_auto_subcommand(subparsers)
+    _create_video_subcommand(subparsers)
+    _create_audio_subcommand(subparsers)
     _create_extract_subcommand(subparsers)
     _create_config_subcommand(subparsers)
     _create_measure_subcommand(subparsers)

@@ -17,6 +17,7 @@ Rules for writing code: language, typing, docstrings, naming, constants, logging
 - Use vertical alignment between arguments/parameters where it improves readability.
 - Follow DRY. If code is repeated 2-3+ times — make it reusable.
 - `getattr`/`setattr` usage needs explicit human approval per case. Prohibited in general. Explicit typing is a requirement. The only directly acceptable dynamic access is a genuinely dynamic container (`dict`). Exception: probing an `argparse.Namespace` while assembling optional CLI overrides.
+- A call's arguments are keywords the type checker sees: never a hand-built dict of parameter names splatted into the call, never a `Callable[..., T]` where the real signature is known.
 - Clean, self-explanatory code is preferable over patterns-for-patterns'-sake.
 - Disowned functions are strongly discouraged. We use OOP approach. Mechanics should be owned by the related class, not written as standalone functions operating on external state. Example when disowned functions could be ok - to reach uniform logging between different phases. Disowned functions could be ok if used across modules (helpers / tools).
 
