@@ -420,8 +420,9 @@ class Strategy(Model):
 
     Carries everything needed to identify the strategy — the uniform name pair
     (:meth:`display_name` for logs/sidecars, :meth:`safe_name` for filesystem
-    paths; both passthroughs since profile/preset names are validated safe at
-    config load) — and to encode with it: the codec's two argument stages and
+    paths: the profile name is validated safe at config load, a preset name
+    comes from the encoder and is sanitized on the way to the filesystem) —
+    and to encode with it: the codec's two argument stages and
     the ffmpeg arg generation.
 
     Attributes:
@@ -469,11 +470,13 @@ class Strategy(Model):
         return f"{self.profile}+{self.preset}"
 
     def safe_name(self) -> str:
-        """Filesystem-safe name — passthrough sanitize (validated safe at load).
+        """Filesystem-safe name: the display name with unsafe characters replaced.
 
-        Uniform pair with :meth:`display_name` (methods, like every named
-        element): consumers touching the filesystem always take the safe
-        name, no per-type thinking.
+        A profile name is already safe (validated at config load); a preset
+        name comes from the encoder and is sanitized here. Uniform pair with
+        :meth:`display_name` (methods, like every named element): consumers
+        touching the filesystem always take the safe name, no per-type
+        thinking.
         """
         return sanitize_filesystem_text(self.display_name())
 
@@ -929,6 +932,24 @@ class CodecConfig(Model):
     presets:                Annotated[list[str], FingerprintExcluded]    = Field(default_factory=list)
     pre_input_args:         list[str]                              = Field(default_factory=list)
     encoder_args:           list[str]                              = Field(default_factory=list)
+
+    @classmethod
+    def from_config(cls, key: str, entry: dict) -> Self:
+        """Build a codec from its entry under ``codecs``.
+
+        The config stores codecs as ``{key: {fields}}``. The key is what a
+        profile's ``codec`` refers to; it is also the codec's name, unless the
+        entry carries a ``name`` of its own, which then wins.
+
+        Args:
+            key:   The entry's key under ``codecs``.
+            entry: The entry's fields.
+
+        Returns:
+            The codec.
+        """
+        fields = {**entry, "name": entry.get("name", key)}
+        return cls(**fields)
 
     @model_validator(mode="after")
     def _validate_default_preset(self) -> Self:

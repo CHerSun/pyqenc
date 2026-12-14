@@ -508,7 +508,8 @@ class AppConfig(Model):
 
     After the full model is assembled by Pydantic, a ``model_validator``
     normalizes and validates every declared profile ``quality_range``
-    against its codec — config-file facts fail at load time. Resolution of
+    against its codec, and every profile must name a defined codec —
+    config-file facts fail at load time. Resolution of
     the raw ``strategies`` / ``targets`` strings into typed objects is NOT
     part of loading: it happens once at the run boundary via
     :meth:`build_encoding_plan`, whose :class:`~pyqenc.models.EncodingPlan`
@@ -527,81 +528,60 @@ class AppConfig(Model):
     profiles:     dict[str, ProfileConfig]
     source_paths: list[Path] = Field(default_factory=list)
 
-    @model_validator(mode="before")
+    @field_validator("codecs", mode="before")
     @classmethod
-    def _inject_codec_names(cls, data: object) -> object:
-        """Inject the dict key as the ``name`` field for each codec entry.
+    def _codecs_from_config(cls, entries: object) -> object:
+        """Build each codec from its entry under ``codecs``.
 
-        The YAML/dict representation stores codecs as ``{codec_name: {fields}}``
-        where the codec name is the dict key, not a field value.  Pydantic needs
-        ``name`` to be present inside each codec sub-dict, so this validator
-        injects it before field validation runs.
-
-        Also validates that neither codec names nor profile names contain ``'+'``,
-        since ``'+'`` is the delimiter in strategy pattern syntax and its presence
-        in a name would make pattern parsing ambiguous.
-
-        Additionally rejects profile and preset names containing filesystem-unsafe
-        characters: a strategy name (``profile[preset]``) is embedded
-        verbatim in strategy directory and merge output names, so its parts are
-        safe by construction — validated at the definition point, never
-        sanitized at a use point.
+        The config stores codecs as ``{key: {fields}}``, so each entry needs
+        its key to become a codec: ``CodecConfig.from_config`` takes the key
+        and the entry. A value that is not a mapping of mappings is left for
+        pydantic to report.
 
         Args:
-            data: Raw input data (typically a ``dict``).
+            entries: The raw ``codecs`` value.
 
         Returns:
-            The same ``data`` dict with ``name`` injected into each codec entry,
-            or ``data`` unchanged if it is not a ``dict`` (Pydantic will handle
-            the type error downstream).
+            The codecs by key, or *entries* unchanged when it is not a
+            mapping of mappings.
+        """
+        if not isinstance(entries, dict):
+            return entries
+        if not all(isinstance(entry, dict) for entry in entries.values()):
+            return entries
+        return {key: CodecConfig.from_config(key, entry) for key, entry in entries.items()}
+
+    @model_validator(mode="after")
+    def _validate_profile_names(self) -> Self:
+        """Reject a profile name that cannot be part of a strategy name.
+
+        A profile name is parsed as the profile part of ``profile+preset``
+        and, being user-chosen, names a strategy folder: it carries neither
+        the ``+`` separator nor a filesystem-unsafe character. Preset names
+        are not checked — they come from the encoder, and
+        ``Strategy.safe_name()`` sanitizes them on the way to the filesystem.
+
+        Returns:
+            ``self`` — required by Pydantic ``mode='after'`` validators.
 
         Raises:
-            ValueError: If any codec or profile name contains ``'+'``, or any
-                        profile/preset name is filesystem-unsafe.
+            ValidationError: If a profile name contains ``+`` or a
+                filesystem-unsafe character.
         """
-        if isinstance(data, dict):
-            codecs = data.get("codecs")
-            if isinstance(codecs, dict):
-                for codec_name in codecs:
-                    if "+" in codec_name:
-                        raise ValueError(
-                            f"Codec name '{codec_name}' contains '+', which is reserved "
-                            f"as the delimiter in strategy pattern syntax. "
-                            f"Rename the codec to remove '+'."
-                        )
-                for codec_name, codec_data in codecs.items():
-                    if isinstance(codec_data, dict):
-                        for preset in codec_data.get("presets", []):
-                            if not is_filesystem_safe_name(str(preset)):
-                                raise ValueError(
-                                    f"Preset name '{preset}' of codec '{codec_name}' "
-                                    f"contains filesystem-unsafe characters — strategy "
-                                    f"names are embedded verbatim in filesystem paths. "
-                                    f"Rename the preset."
-                                )
-                patched: dict[str, object] = {}
-                for codec_name, codec_data in codecs.items():
-                    if isinstance(codec_data, dict) and "name" not in codec_data:
-                        codec_data = {**codec_data, "name": codec_name}
-                    patched[codec_name] = codec_data
-                data = {**data, "codecs": patched}
-
-            profiles = data.get("profiles")
-            if isinstance(profiles, dict):
-                for profile_name in profiles:
-                    if "+" in profile_name:
-                        raise ValueError(
-                            f"Profile name '{profile_name}' contains '+', which is reserved "
-                            f"as the delimiter in strategy pattern syntax. "
-                            f"Rename the profile to remove '+'."
-                        )
-                    if not is_filesystem_safe_name(profile_name):
-                        raise ValueError(
-                            f"Profile name '{profile_name}' contains filesystem-unsafe "
-                            f"characters — strategy names are embedded verbatim in "
-                            f"filesystem paths. Rename the profile."
-                        )
-        return data
+        for profile_name in self.profiles:
+            if "+" in profile_name:
+                raise ValueError(
+                    f"Profile name '{profile_name}' contains '+', which is reserved "
+                    f"as the delimiter in strategy pattern syntax. "
+                    f"Rename the profile to remove '+'."
+                )
+            if not is_filesystem_safe_name(profile_name):
+                raise ValueError(
+                    f"Profile name '{profile_name}' contains filesystem-unsafe "
+                    f"characters — strategy names are embedded verbatim in "
+                    f"filesystem paths. Rename the profile."
+                )
+        return self
 
     @model_validator(mode="after")
     def _validate_profile_ranges(self) -> Self:
@@ -617,7 +597,8 @@ class AppConfig(Model):
         (:meth:`_validate_quality_range`). This runs eagerly for all defined
         profiles, not just those referenced by the active strategy list, so
         config bugs are caught at load time regardless of which strategies
-        are currently enabled.
+        are currently enabled. Every profile must name a defined codec,
+        whether or not it declares a range.
 
         Any :class:`ValueError` raised here propagates as a Pydantic
         ``ValidationError`` — Pydantic v2 wraps ``ValueError`` from
@@ -627,13 +608,14 @@ class AppConfig(Model):
             ``self`` — required by Pydantic ``mode='after'`` validators.
 
         Raises:
-            ValidationError: If any profile quality_range violates the
-                narrowing or granularity constraints.
+            ValidationError: If a profile names no defined codec, or its
+                quality_range violates the narrowing or granularity
+                constraints.
         """
         for profile_name, profile_cfg in self.profiles.items():
+            codec = self._get_codec(profile_cfg.codec)
             if profile_cfg.quality_range is None:
                 continue
-            codec = self._get_codec(profile_cfg.codec)
             profile_cfg.quality_range = self._codec_ordered_range(
                 codec, profile_cfg.quality_range,
             )

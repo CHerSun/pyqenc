@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from pyqenc.app_config import _deep_merge, load_app_config
 from pyqenc.audio.filters import PeakNormInstance
 from pyqenc.constants import HAMPEL_LOOKBACK
+from pyqenc.models import Strategy
 
 # ---------------------------------------------------------------------------
 # Shared strategies
@@ -1193,8 +1194,6 @@ class TestConcurrencyValidation:
 # **Validates: Requirements 3.3, 3.4, 10.1, 10.2**
 # ---------------------------------------------------------------------------
 
-from pyqenc.models import Strategy
-
 # Hypothesis strategy: pick a non-empty subset of known valid patterns (unique,
 # order preserved). Using st.lists with unique=True gives us all orderings.
 _strategy_subset = st.lists(
@@ -1987,15 +1986,15 @@ class TestAudioConfigInvalidRaisesValidationError:
 
 
 # ---------------------------------------------------------------------------
-# Strategy-name safety by construction (Req 15.6, file-stream-model spec)
+# Strategy names: the profile name is checked, the preset name is sanitized
+# (Req 15.6, file-stream-model spec; its preset half superseded 2026-12-14)
 # ---------------------------------------------------------------------------
 
-class TestStrategyNamesSafeByConstruction:
+class TestStrategyNames:
     def test_bundled_profile_and_preset_names_are_safe(self) -> None:
-        """Every bundled default_config.yaml profile/preset name is
-        filesystem-safe — strategy names are embedded verbatim in strategy
-        directory and merge output names, so the bundled defaults must always
-        pass the config-load check."""
+        """Every bundled default_config.yaml profile and preset name is
+        filesystem-safe as written — a bundled strategy's display name and
+        safe name are the same text."""
         from pyqenc.app_config import load_app_config
         from pyqenc.utils.naming import is_filesystem_safe_name
 
@@ -2010,11 +2009,18 @@ class TestStrategyNamesSafeByConstruction:
         from pyqenc.app_config import load_app_config
         return load_app_config(default_only=True).model_dump(mode="json")
 
+    def _strategy_for(self, preset: str) -> Strategy:
+        first_codec = next(iter(_BUNDLED_CONFIG.codecs))
+        return Strategy(
+            preset=preset,
+            profile="h265",
+            codec=_BUNDLED_CONFIG.codecs[first_codec],
+            profile_args=[],
+        )
+
     def test_unsafe_profile_name_rejected_naming_offender(self) -> None:
         """Bug prevented: an unsafe profile name reaching the filesystem as a
         strategy directory name (the error must name the offender)."""
-        from pydantic import ValidationError
-
         from pyqenc.app_config import AppConfig
 
         data = self._bundled_config_dict()
@@ -2023,13 +2029,106 @@ class TestStrategyNamesSafeByConstruction:
         with pytest.raises(ValidationError, match="bad/name"):
             AppConfig.model_validate(data)
 
-    def test_unsafe_preset_name_rejected_naming_offender(self) -> None:
-        from pydantic import ValidationError
+    def test_profile_name_with_strategy_separator_rejected_naming_offender(self) -> None:
+        """Bug guarded: a profile name is the ``profile`` part of the parsed
+        ``profile+preset`` strategy pattern, so a ``+`` inside it would split
+        the pattern in the wrong place (the error must name the offender)."""
+        from pyqenc.app_config import AppConfig
 
+        data = self._bundled_config_dict()
+        first = next(iter(data["profiles"]))
+        data["profiles"] = {"h265+x": data["profiles"][first]}
+        with pytest.raises(ValidationError, match=r"h265\+x"):
+            AppConfig.model_validate(data)
+
+    def test_unsafe_preset_name_loads_and_is_sanitized_in_the_safe_name(self) -> None:
+        """A preset name comes from the encoder and is not ours to reject: a
+        preset with a filesystem-unsafe character loads, the display name keeps
+        it verbatim, and the safe name that names folders and files is
+        sanitized."""
+        from pyqenc.app_config import AppConfig
+        from pyqenc.utils.naming import is_filesystem_safe_name
+
+        data = self._bundled_config_dict()
+        first_codec = next(iter(data["codecs"]))
+        data["codecs"][first_codec]["presets"].append("slow:ok?")
+        config = AppConfig.model_validate(data)
+
+        strategy = Strategy(preset="slow:ok?", profile="h265", codec=config.codecs[first_codec], profile_args=[])
+
+        assert strategy.display_name() == "h265+slow:ok?"
+        assert is_filesystem_safe_name(strategy.safe_name())
+
+    @given(preset=st.text(alphabet=st.characters(blacklist_characters=".", blacklist_categories=("Cs",)), min_size=1))
+    def test_strategy_safe_name_is_filesystem_safe_for_any_preset(self, preset: str) -> None:
+        """For any preset text the strategy's safe name is filesystem-safe, and
+        its display name carries the preset verbatim: what is shown is the
+        encoder's own name, what lands on disk is always usable."""
+        from pyqenc.utils.naming import is_filesystem_safe_name
+
+        strategy = self._strategy_for(preset)
+
+        assert strategy.display_name() == f"h265+{preset}"
+        assert is_filesystem_safe_name(strategy.safe_name())
+
+
+# ---------------------------------------------------------------------------
+# Codec entries: the config stores codecs as {key: {fields}}
+# ---------------------------------------------------------------------------
+
+class TestCodecEntries:
+    def _bundled_config_dict(self) -> dict:
+        from pyqenc.app_config import load_app_config
+        return load_app_config(default_only=True).model_dump(mode="json")
+
+    def test_entry_key_is_the_codec_name(self) -> None:
+        """A codec entry's key under ``codecs`` is the codec's name."""
+        for key, codec in _BUNDLED_CONFIG.codecs.items():
+            assert codec.name == key
+
+    def test_entry_may_carry_its_own_name(self) -> None:
+        """A user may name a codec differently from the key the profiles refer
+        to: an entry's own ``name`` wins over its key."""
         from pyqenc.app_config import AppConfig
 
         data = self._bundled_config_dict()
         first_codec = next(iter(data["codecs"]))
-        data["codecs"][first_codec]["presets"] = ["slow:ok?"]
-        with pytest.raises(ValidationError, match=r"slow:ok\?"):
+        data["codecs"][first_codec]["name"] = "hevc-main"
+
+        config = AppConfig.model_validate(data)
+
+        assert config.codecs[first_codec].name == "hevc-main"
+
+    def test_codec_key_may_carry_the_strategy_separator(self) -> None:
+        """Only a profile name is parsed as ``profile+preset``; a codec key is
+        a lookup key, so a ``+`` in it is not an error."""
+        from pyqenc.app_config import AppConfig
+
+        data = self._bundled_config_dict()
+        first_codec = next(iter(data["codecs"]))
+        data["codecs"]["extra+one"] = dict(data["codecs"][first_codec])
+
+        config = AppConfig.model_validate(data)
+
+        assert "extra+one" in config.codecs
+
+    def test_profile_must_name_a_defined_codec(self) -> None:
+        """Bug guarded: a profile's codec was checked only when the profile
+        carried a quality range. A profile without one could name a codec that
+        does not exist, and the config loaded; it failed only when a strategy
+        used it (the error must name the offender)."""
+        from pyqenc.app_config import AppConfig
+
+        data = self._bundled_config_dict()
+        data["profiles"]["orphan"] = {"codec": "no-such-codec"}
+        with pytest.raises(ValidationError, match="no-such-codec"):
+            AppConfig.model_validate(data)
+
+    def test_entry_that_is_not_a_mapping_rejected(self) -> None:
+        """A codec entry that is not a mapping is a configuration error."""
+        from pyqenc.app_config import AppConfig
+
+        data = self._bundled_config_dict()
+        data["codecs"]["broken"] = 5
+        with pytest.raises(ValidationError):
             AppConfig.model_validate(data)
