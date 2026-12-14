@@ -257,6 +257,23 @@ DEFAULT_METRIC_STYLES: dict[MetricType, MetricVisualStyle] = {
 # Plot creation
 # ---------------------------------------------------------------------------
 
+_PLOT_FONT = "DejaVu Sans"
+"""The font matplotlib ships with. A plot shows file stems (their on-disk time
+separators included), Cyrillic and symbols such as arrows and check marks;
+this font carries all of them, on every machine."""
+
+def _use_plot_style() -> None:
+    """Apply the plot style: seaborn's look, no grid, and the bundled font.
+
+    The seaborn style names Arial first and leaves the choice to whatever is
+    installed. A font without a glyph draws an empty box in its place (Arial
+    lacks the on-disk millisecond separator), so the font is set explicitly.
+    """
+    plt.style.use("seaborn-v0_8")
+    plt.rcParams["axes.grid"] = False
+    plt.rcParams["font.family"] = _PLOT_FONT
+
+
 def create_unified_plot(
     series_norm:         dict[MetricType, pd.Series],
     stats:               Mapping[MetricType, Mapping[StatisticType, float]],
@@ -311,8 +328,7 @@ def create_unified_plot(
     if styles:
         effective_styles.update(styles)
 
-    plt.style.use("seaborn-v0_8")
-    plt.rcParams["axes.grid"] = False
+    _use_plot_style()
 
     n_metrics = len(metrics)
     fig = plt.figure(figsize=(_FIG_WIDTH, _FIG_HEIGHT))
@@ -615,8 +631,7 @@ def create_quality_plot(
     ends   = np.array([c[1] for c in chunks])
     qualities   = np.array([float(c[2]) for c in chunks])
 
-    plt.style.use("seaborn-v0_8")
-    plt.rcParams["axes.grid"] = False
+    _use_plot_style()
 
     # 2 rows × 3 columns; the stats subplot spans all 3 columns so the main
     # plot width matches the 3-metric metrics plot.
