@@ -21,6 +21,12 @@
 | Fake artifacts for reporting (`Artifact(path=Path(strategy_name))` in optimization) | code | Strategy test results are internal machinery. Optimization's ledger enumerates the winning attempts per (test chunk × strategy). |
 | `TimestampArtifact` as a separate extraction artifact | `2026-04-29 pts-preservation` (as amended by later specs) | The per-frame PTS index is the video artifact's single expected material component, not a standalone artifact. |
 
+### Superseded in part by later changes
+
+- Requirement 2, criteria 1 and 3 (2026-12-15, TODO §89): `AudioOutput` composes the
+  `ResolvedChain` object, not the chain's name, and is defined in `pyqenc/audio/chain.py` —
+  that module already imports `stream_model`, so the reverse import would be circular.
+
 ### Related, not superseded
 
 - `2026-10-07 artifact-recovery-ownership` (later spec) — keeps this spec's ledger/result contracts and presence states; recovery classification mechanics become the consumption protocol (payload-owned expected names consumed out of ONE listing per owned directory; leftovers → layer policy; collisions loud), and invalidation is split from recovery into a template-sequenced disk-effects-only `_invalidate()` step. The derived `force_wipe` wipe-order propagation is deleted in favor of per-phase persisted identity keys plus the `--force` permission.

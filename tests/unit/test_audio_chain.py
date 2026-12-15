@@ -36,6 +36,7 @@ from hypothesis import strategies as st
 from pyqenc.app_config import ChainSpec
 from pyqenc.audio.chain import (
     FLAC_DEFAULT,
+    AudioOutput,
     ResolvedChain,
     _scale_bitrate,
     chain_output_path,
@@ -51,7 +52,7 @@ from pyqenc.audio.filters import (
     PeakNormInstance,
 )
 from pyqenc.audio.layout import ChannelLayout
-from pyqenc.constants import FFMPEG_ARG_AF
+from pyqenc.constants import CHAIN_FILENAME_SUFFIX, FFMPEG_ARG_AF
 from pyqenc.stream_model import AudioStream, AudioStreamInfo, File
 from pyqenc.utils.ffmpeg_runner import (
     _PROGRESS_FLAGS,
@@ -582,7 +583,7 @@ class TestChainOutputPath:
         made filesystem-safe — so a consumer can trace an output to its track."""
         stream = self._stream(tmp_path, title="Surround", layout=ChannelLayout.parse("stereo"))
         output_dir = LongPath(tmp_path) / "audio"
-        out = chain_output_path(stream, "night", "flac", output_dir)
+        out = chain_output_path(stream, _resolved("night", {}, []), output_dir)
         assert out.name == "#1 (audio-flac) lang=eng ch=stereo title=Surround chain=night.flac"
         # The output lives in the supplied dedicated dir, NOT next to the source.
         assert out.parent == output_dir
@@ -595,8 +596,8 @@ class TestChainOutputPath:
         t2 = self._stream(tmp_path, track_id=2, language="eng")
         output_dir = LongPath(tmp_path) / "audio"
 
-        out1 = chain_output_path(t1, "night", "flac", output_dir)
-        out2 = chain_output_path(t2, "night", "flac", output_dir)
+        out1 = chain_output_path(t1, _resolved("night", {}, []), output_dir)
+        out2 = chain_output_path(t2, _resolved("night", {}, []), output_dir)
 
         assert out1 != out2, "outputs of different tracks must never share a filename"
 
@@ -607,10 +608,50 @@ class TestChainOutputPath:
         stream = self._stream(tmp_path, title='Bad: "Title/1?')
         output_dir = LongPath(tmp_path) / "audio"
 
-        out = chain_output_path(stream, "night", "flac", output_dir)
+        out = chain_output_path(stream, _resolved("night", {}, []), output_dir)
 
         assert stream.display_name() == '#1 (audio-flac) lang=eng title=Bad: "Title/1?'
         assert out.name == "#1 (audio-flac) lang=eng title=Bad_ _Title_1_ chain=night.flac"
+
+    def test_extension_is_the_chain_s_own_encode(self, tmp_path) -> None:
+        """Bug guarded: the composer took the extension as an argument of its
+        own, so a caller could name an output differently from what its chain
+        encodes — recovery would then classify the produced file as absent.
+        The extension is the chain's effective ``encode``."""
+        stream = self._stream(tmp_path)
+        output_dir = LongPath(tmp_path) / "audio"
+        palette = {"aac": EncodeInstance(codec="aac", bitrate_per_channel="64k", extension="m4a")}
+
+        lossy = chain_output_path(stream, _resolved("enc_only", palette, ["aac"]), output_dir)
+        lossless = chain_output_path(stream, _resolved("night", {}, []), output_dir)
+
+        assert lossy.suffix == ".m4a"
+        assert lossless.suffix == ".flac"
+
+
+class TestAudioOutput:
+    """The (track, chain) output entity — the audio phase's payload."""
+
+    def test_composition_round_trip(self, source: AudioStream) -> None:
+        """Bug guarded: the (stream, chain) output is an eager frozen model
+        whose dump re-validates (the payload-family serialization contract)."""
+        out = AudioOutput(
+            stream=source,
+            chain=_resolved("nightlong", {}, []),
+            output_path=LongPath("D:/w/audio/#2 (audio-flac) lang=eng chain=nightlong.flac"),
+        )
+        assert AudioOutput.model_validate(out.model_dump(exclude_none=True)) == out
+
+    def test_safe_name_matches_the_chain_output_site(self, source: AudioStream) -> None:
+        """Bug guarded: AudioOutput's safe name drifting from the chain-output
+        materialization site (stream safe name + ``chain=<name>``) — recovery
+        would classify existing outputs as absent forever."""
+        chain = _resolved("night", {}, [])
+        out = AudioOutput(stream=source, chain=chain, output_path=LongPath("D:/w/x.flac"))
+        assert out.display_name() == f"{source.display_name()}{CHAIN_FILENAME_SUFFIX}night"
+        assert out.safe_name() == f"{source.safe_name()}{CHAIN_FILENAME_SUFFIX}night"
+        site = chain_output_path(source, chain, LongPath("D:/w/audio"))
+        assert site.stem == out.safe_name(), "materialization site must derive the same stem"
 
 
 # ---------------------------------------------------------------------------
@@ -650,7 +691,7 @@ class TestChainCommandGolden:
 
         await execute_chain(resolved, source, out_dir, runner=spy)
 
-        out_tmp = chain_output_path(source, "enc_only", "m4a", out_dir).with_suffix(".tmp")
+        out_tmp = chain_output_path(source, resolved, out_dir).with_suffix(".tmp")
         assert spy.argv_of(0) == [
             "ffmpeg", *_PROGRESS_FLAGS, "-y",
             "-i", str(source.file.path),

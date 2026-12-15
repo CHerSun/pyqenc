@@ -586,22 +586,8 @@ def _strategy() -> Strategy:
             quality_label="CRF", quality_granularity=Decimal("0.5"),
             quality_range=(Decimal(0), Decimal(51)), presets=["slow"],
         ),
-        profile_args=[],
-    )
-
-
-def _audio_stream() -> AudioStream:
-    return AudioStream(
-        file = _file(),
-        info = AudioStreamInfo(
-            track_id        = 2,
-            codec_name      = "flac",
-            language        = "eng",
-            start_timestamp = 0.0,
-            duration_seconds = 5964.48,
-            layout          = ChannelLayout.parse("5.1(side)"),
-        ),
-    )
+            profile_args=[],
+        )
 
 
 class TestChaptersPayload:
@@ -619,34 +605,6 @@ class TestChaptersPayload:
         from pyqenc.stream_model import Chapters
 
         assert not hasattr(Chapters(file=_file()), "display_name")
-
-
-class TestAudioOutputPayload:
-    def test_composition_round_trip(self) -> None:
-        """Bug guarded: the (stream, chain) output is an eager frozen model
-        whose dump re-validates (the payload-family serialization contract)."""
-        from pyqenc.stream_model import AudioOutput
-
-        out = AudioOutput(
-            stream=_audio_stream(), chain_name="nightlong",
-            output_path=LongPath("D:/w/audio/#2 (audio-flac) lang=eng chain=nightlong.flac"),
-        )
-        assert AudioOutput.model_validate(out.model_dump(exclude_none=True)) == out
-
-    def test_safe_name_matches_the_chain_output_site(self) -> None:
-        """Bug guarded: AudioOutput's safe name drifting from the chain-output
-        materialization site (stream safe name + ``chain=<name>``) — recovery
-        would classify existing outputs as absent forever."""
-        from pyqenc.audio.chain import chain_output_path
-        from pyqenc.constants import CHAIN_FILENAME_SUFFIX
-        from pyqenc.stream_model import AudioOutput
-
-        stream = _audio_stream()
-        out = AudioOutput(stream=stream, chain_name="night", output_path=LongPath("D:/w/x.flac"))
-        assert out.display_name() == f"{stream.display_name()}{CHAIN_FILENAME_SUFFIX}night"
-        assert out.safe_name() == f"{stream.safe_name()}{CHAIN_FILENAME_SUFFIX}night"
-        site = chain_output_path(stream, "night", "flac", LongPath("D:/w/audio"))
-        assert site.stem == out.safe_name(), "materialization site must derive the same stem"
 
 
 class TestMergedVideoPayload:

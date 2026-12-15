@@ -98,8 +98,9 @@ def _encoded_chunk(path: Path, chunk_id: str, strategy_name: str):
 
 def _audio_output(out_path: Path):
     """An AudioOutput payload over a minimal audio stream."""
+    from pyqenc.audio.chain import FLAC_DEFAULT, AudioOutput, ResolvedChain
     from pyqenc.audio.layout import ChannelLayout
-    from pyqenc.stream_model import AudioOutput, AudioStream, AudioStreamInfo
+    from pyqenc.stream_model import AudioStream, AudioStreamInfo
 
     return AudioOutput(
         stream=AudioStream(
@@ -109,7 +110,7 @@ def _audio_output(out_path: Path):
                 layout=ChannelLayout.parse("stereo"), duration_seconds=100.0,
             ),
         ),
-        chain_name="normal",
+        chain=ResolvedChain(name="normal", filters=[], encode=FLAC_DEFAULT),
         output_path=out_path,
     )
 

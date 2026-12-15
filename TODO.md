@@ -184,6 +184,8 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). No site of this family is left open: the fingerprint exclusion set, the ffprobe mapping, the CLI handlers and the config-name rules no longer name another class's fields as strings.
 
+**Status note (2026-12-15, after the audio-chain identity):** an audio output carries the chain that produces it — `AudioOutput.chain` holds the `ResolvedChain`, and the output's name is composed from the stream and that chain; no site passes a chain's name and an extension separately to be matched up, and the audio phase resolves its chains once (for recovery) instead of again for execution. `AudioOutput` is defined in `pyqenc/audio/chain.py`: the chain module already imports `stream_model`, so the reverse import would be circular.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.

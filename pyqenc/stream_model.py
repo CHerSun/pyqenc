@@ -17,10 +17,11 @@ and passed by reference through phase results:
   ``[start, end)`` timestamp window. No file on disk.
 - :class:`EncodedChunk` — EncodingPhase; an attempt as a stream (the attempt
   file's own video) composed with its source chunk, strategy and quality.
-- :class:`Chapters` / :class:`AudioOutput` / :class:`MergedVideo` — artifact
-  payloads (spec ``2026-09-28 artifact-model``): the container's chapter
-  edition, one processed (track, chain) audio output, and one merged output
-  per strategy with its measured facts.
+- :class:`Chapters` / :class:`MergedVideo` — artifact payloads (spec
+  ``2026-09-28 artifact-model``): the container's chapter edition, and one
+  merged output per strategy with its measured facts. The third payload,
+  :class:`~pyqenc.audio.chain.AudioOutput`, composes a resolved chain and
+  lives in the chain module, which imports this one.
 
 All fields are eager — no property access triggers a probe. Producer
 guarantees are guarded by plain asserts at consumers (a violated guarantee is
@@ -55,7 +56,6 @@ from pyqenc.base_model import Model
 from pyqenc.constants import (
     AFORMAT_STREAM_RESTORE,
     ARESAMPLE_STREAM_RESTORE,
-    CHAIN_FILENAME_SUFFIX,
     FFMPEG_SELECTOR_PREFIX,
     RANGE_SEPARATOR,
     SELECTOR_KEY_CH,
@@ -868,38 +868,6 @@ class Chapters(Model):
     model_config = ConfigDict(frozen=True)
 
     file: File
-
-
-class AudioOutput(Model):
-    """One processed (track, chain) output — the audio phase's payload.
-
-    Composes the source audio stream with the producing chain's identity; the
-    resolved output facts are reachable through the composition (layout via
-    ``stream.info.layout``, codec via the chain resolvable from
-    ``chain_name`` + config). Disk name follows the existing derivation: the
-    stream's safe name plus ``" chain=<name>"``, the extension appended at the
-    materialization site.
-
-    Attributes:
-        stream:     The source audio stream the output was produced from.
-        chain_name: The producing chain's configured name.
-        output_path: The output's materialized location (the chain-output
-                     name at the audio dir — a pure function of identity).
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    stream:      AudioStream
-    chain_name:  str
-    output_path: LongPathYaml
-
-    def display_name(self) -> str:
-        """Display name — the stream's display name plus the chain token."""
-        return f"{self.stream.display_name()}{CHAIN_FILENAME_SUFFIX}{self.chain_name}"
-
-    def safe_name(self) -> str:
-        """Filesystem-safe name — the sanitized display form (no extension)."""
-        return sanitize_filesystem_text(self.display_name())
 
 
 class MergedVideo(Model):

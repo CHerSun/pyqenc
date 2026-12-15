@@ -13,6 +13,7 @@ pattern.
 import asyncio
 import logging
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Self
@@ -22,6 +23,7 @@ from pydantic import Field
 from pyqenc.app_config import AppConfig, SelectEntry
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
 from pyqenc.audio.chain import (
+    AudioOutput,
     ChainExecutionError,
     ResolvedChain,
     chain_output_path,
@@ -49,7 +51,7 @@ from pyqenc.phase import (
 )
 from pyqenc.phases.extraction import ExtractionPhase
 from pyqenc.phases.job import JobPhase
-from pyqenc.stream_model import AudioOutput, AudioStream, File
+from pyqenc.stream_model import AudioStream, File
 from pyqenc.utils.alive import AdvanceState, ProgressBar
 from pyqenc.utils.concurrency import run_bounded
 from pyqenc.utils.disk_space import InsufficientSpaceError, SpaceGuard
@@ -135,7 +137,7 @@ class AudioSidecar(Model):
 
 def _expected_output_names(
     tracks: list[AudioStream],
-    resolved: dict[str, ResolvedChain],
+    chains: Iterable[ResolvedChain],
 ) -> set[str]:
     """The exact expected output names for (track set x live chains).
 
@@ -144,16 +146,16 @@ def _expected_output_names(
     (:func:`chain_output_path`) — the naming site, no manual joins.
 
     Args:
-        tracks:   The working track set.
-        resolved: Current resolved chains, keyed by name.
+        tracks: The working track set.
+        chains: The live chains.
 
     Returns:
         The composed bare file names.
     """
     return {
-        chain_output_path(stream, name, chain.encode.extension, Path()).name
+        chain_output_path(stream, chain, Path()).name
         for stream in tracks
-        for name, chain in resolved.items()
+        for chain in chains
     }
 
 
@@ -276,7 +278,7 @@ class AudioPhase(Phase[AudioPhaseResult]):
         remove_stale_tmp_files(audio_dir)
 
         listing = {f.name for f in audio_dir.iterdir() if f.is_file()}
-        rows = self._classify(audio_dir, tracks, resolved, listing)
+        rows = self._classify(audio_dir, tracks, resolved.values(), listing)
         all_streams = [a.payload for a in self._deps[ExtractionPhase].audio_streams]
         if all_streams:
             _log_selector(audio_cfg.select)
@@ -381,14 +383,14 @@ class AudioPhase(Phase[AudioPhaseResult]):
         # An extension change renames the outputs — the old names fall to the
         # sweep below; no persisted fact names them.
         for chain_name in changed:
-            for name in _expected_output_names(tracks, {chain_name: resolved[chain_name]}):
+            for name in _expected_output_names(tracks, [resolved[chain_name]]):
                 _unlink(name)
 
         # Disk effect 2 — the orphan sweep (Req 12-13): one listing minus the
         # live expected names; every leftover deleted (old extensions,
         # removed chains, deselected tracks).
         if audio_dir.is_dir():
-            expected = _expected_output_names(tracks, resolved)
+            expected = _expected_output_names(tracks, resolved.values())
             listing = {p.name for p in audio_dir.iterdir()}
             for name in sorted(listing - expected):
                 if name.endswith(TEMP_SUFFIX):
@@ -405,14 +407,14 @@ class AudioPhase(Phase[AudioPhaseResult]):
         self,
         audio_dir: Path,
         tracks: list[AudioStream],
-        resolved: dict[str, ResolvedChain],
+        chains: Iterable[ResolvedChain],
         listing: set[str],
     ) -> list[Artifact]:
         """Build one row per expected (track, chain) from the single listing.
 
         Completion is membership of the composed name in the listing (Req 15,
         §103 — one listing before the rows, no per-output ``.exists()``).
-        Expected rows carry an :class:`~pyqenc.stream_model.AudioOutput`
+        Expected rows carry an :class:`~pyqenc.audio.chain.AudioOutput`
         payload composed at the chain-output materialization site. Any listed
         name that is not an expected output surfaces as present-but-unwanted
         (``COMPLETE``, ``wanted=False``, retained in place) — its chain is
@@ -421,7 +423,7 @@ class AudioPhase(Phase[AudioPhaseResult]):
         Args:
             audio_dir: The dedicated audio output directory.
             tracks:    The working track set.
-            resolved:  Current resolved chains, keyed by name.
+            chains:    The live chains.
             listing:   The ONE directory listing (final names, no ``.tmp``).
 
         Returns:
@@ -435,13 +437,13 @@ class AudioPhase(Phase[AudioPhaseResult]):
 
         for stream in tracks:
             assert stream.info.layout is not None, "layout guaranteed by ExtractionPhase"
-            for name, chain in resolved.items():
-                out = chain_output_path(stream, name, chain.encode.extension, audio_dir)
-                claim_expected_name(claimed, out.name, f"{stream.display_name()} × chain {name!r}")
+            for chain in chains:
+                out = chain_output_path(stream, chain, audio_dir)
+                claim_expected_name(claimed, out.name, f"{stream.display_name()} × chain {chain.name!r}")
                 expected_names.add(out.name)
                 rows.append(
                     Artifact(
-                        payload=AudioOutput(stream=stream, chain_name=name, output_path=out),
+                        payload=AudioOutput(stream=stream, chain=chain, output_path=out),
                         state=(ArtifactState.COMPLETE if out.name in listing else ArtifactState.ABSENT),
                     )
                 )
@@ -491,7 +493,6 @@ class AudioPhase(Phase[AudioPhaseResult]):
         pending = [a for a in artifacts if a.state in (ArtifactState.ABSENT, ArtifactState.PARTIAL)]
         job_result = self._deps[JobPhase]
         audio_cfg = job_result.config.audio
-        resolved = {spec.name: resolve_chain(spec, audio_cfg.filters) for spec in audio_cfg.chains}
         audio_dir = job_result.work_dir / AUDIO_OUTPUT_DIR
 
         if pending:
@@ -506,13 +507,13 @@ class AudioPhase(Phase[AudioPhaseResult]):
                 """One (track, chain) job: the chain executor, then bookkeeping."""
                 nonlocal produced, failed
                 output = art.payload
-                chain = resolved[output.chain_name]
-                label = f"[{output.chain_name}] {output.stream.file.path.stem}"
+                chain = output.chain
+                label = f"[{chain.name}] {output.stream.file.path.stem}"
                 logger.debug("Producing %s", label)
                 try:
                     with (
                         self._space_guard.ensure(audio_dir, need=estimate_output_bytes(chain, output.stream)),
-                        self._collector.time(AppMetricKey.AUDIO, output.chain_name),
+                        self._collector.time(AppMetricKey.AUDIO, chain.name),
                     ):
                         await execute_chain(chain, output.stream, audio_dir)
                     art.state = ArtifactState.COMPLETE
