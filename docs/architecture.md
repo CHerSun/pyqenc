@@ -618,7 +618,11 @@ Running VMAF, SSIM, PSNR, and VIF in separate ffmpeg passes is ~4× slower and r
 
 ### Automatic crop detection
 
-Crop is detected once during the Probe phase using ffmpeg's `cropdetect` filter across multiple sampled frames. The same crop parameters are stored in `probe.yaml` and applied consistently across all subsequent phases. Crop is applied as an encode-time filter when reading source segments — the source itself is never modified, and quality measurement crops the reference branch identically so the comparison is like-for-like.
+Crop is detected once during the Probe phase. Detection seeks to 50 keyframes evenly spread over the middle 80 % of the film — the head and the tail stay out, since opening logos and closing credits are no guide to the picture area — and runs ffmpeg's `cropdetect` on each. One frame is decoded per seek, so the pass scales with the sample count, not with the film's length. `cropdetect` reports every frame on its own, at its default black threshold: a fraction of the pixel range that follows the source's bit depth, so 10-bit sources are read as reliably as 8-bit ones.
+
+The crop most keyframes show is the result. Fully black keyframes carry no vote, a dark scene's picture reads as border and merely asks for a larger crop that loses the vote, and a tie resolves to the smaller crop. A source whose picture fills the frame in only a minority of scenes (mixed aspect ratios) is therefore cropped to the majority — state the crop with `--crop` for those. The log announces the examination (`Starting crop detection: … — 50 keyframes`), a count-based progress bar follows the seeks, and the result line states the vote, e.g. `Crop: ↑140 ↓140 ←0 →0 (detected from 47 of 50 keyframes)`.
+
+The same crop parameters are stored in `probe.yaml` and applied consistently across all subsequent phases. Crop is applied as an encode-time filter when reading source segments — the source itself is never modified, and quality measurement crops the reference branch identically so the comparison is like-for-like.
 
 ### Per-domain concurrency, uniform bounded execution
 
