@@ -105,7 +105,7 @@ outputs you care about.
 | ----------------- | -------------------------------------------------------------------------------------- | ----------- |
 | `--crop "VALUES"` | Manual crop: `"top,bottom"` or `"top,bottom,left,right"`. Use `"0,0"` for no cropping. | Auto-detect |
 
-Automatic crop detection uses ffmpeg's `cropdetect` filter. The same crop parameters are applied consistently across all phases. Source remains untouched.
+Automatic crop detection examines 50 evenly spread keyframes with ffmpeg's `cropdetect` filter and applies the crop most of them show; the log states the vote. A source with mixed aspect ratios — the picture filling the frame in only some scenes — needs an explicit `--crop`. The same crop parameters are applied consistently across all phases. Source remains untouched.
 
 > NOTE: ⚠ Change of cropping value midway requires full re-encode.
 

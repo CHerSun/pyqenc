@@ -195,6 +195,20 @@ FFMPEG_NULL_MUXER = "null"
 FFMPEG_NULL_SINK  = "-"
 """stdout sink placeholder paired with the ``null`` muxer for measurement passes."""
 
+FFMPEG_ARG_NOACCURATE_SEEK = "-noaccurate_seek"
+"""ffmpeg flag keeping the frames between an input-side seek point and its target
+instead of discarding them: the output then starts at the keyframe the seek
+landed on."""
+
+FFMPEG_ARG_SKIP_FRAME = "-skip_frame"
+"""ffmpeg decoder flag naming the frames a decoder may leave undecoded."""
+
+FFMPEG_SKIP_FRAME_KEYFRAMES = "nokey"
+"""``-skip_frame`` value decoding keyframes only."""
+
+FFMPEG_ARG_FRAMES = "-frames:v"
+"""ffmpeg output flag limiting the number of video frames written."""
+
 # ---------------------------------------------------------------------------
 # Output-container muxers
 # ---------------------------------------------------------------------------
