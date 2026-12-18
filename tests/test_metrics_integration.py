@@ -1135,7 +1135,7 @@ class TestOptimizationPhaseTiming:
 
         # An empty work dir: the pair classifies ABSENT and runs.
         stub_recovery = _recover_pairs(
-            tmp_path, [chunk.safe_name()], [strategy],
+            tmp_path, [chunk], [strategy],
             require_winner_sidecar=True,
         )
 
@@ -1392,7 +1392,7 @@ class TestEncodingPhaseTiming:
                         collector        = collector,
                         metric_prefix   = AppMetricKey.ENCODING,
                         phase_recovery   = _recover_pairs(
-                            tmp_path, [chunk.safe_name()], [_STRATEGY_SLOW_H265],
+                            tmp_path, [chunk], [_STRATEGY_SLOW_H265],
                             require_winner_sidecar=True,
                         ),
                     )
@@ -1456,7 +1456,7 @@ class TestEncodingPhaseTiming:
                         collector        = collector,
                         metric_prefix   = AppMetricKey.ENCODING,
                         phase_recovery   = _recover_pairs(
-                            tmp_path, [chunk.safe_name()], [_STRATEGY_SLOW_H265],
+                            tmp_path, [chunk], [_STRATEGY_SLOW_H265],
                             require_winner_sidecar=True,
                         ),
                     )
@@ -1705,7 +1705,7 @@ class TestMergePhaseTiming:
                 patch("pyqenc.phases.merge.subprocess.run") as mock_subprocess,
                 patch("pyqenc.phases.merge.get_frame_count", return_value=100),
                 patch.object(MergePhase, "_collect_encoded_chunks", return_value={
-                    "h265+slow": [_encoded_chunk(encoded_path, "chunk_0", "h265+slow")],
+                    _make_strategy_by_name("h265+slow"): [_encoded_chunk(encoded_path, "chunk_0", "h265+slow")],
                 }),
             ):
                 mock_subprocess.return_value = MagicMock(returncode=0, stderr="")
@@ -1760,7 +1760,7 @@ class TestMergePhaseTiming:
                 patch("pyqenc.phases.merge.subprocess.run") as mock_subprocess,
                 patch("pyqenc.phases.merge.get_frame_count", return_value=100),
                 patch.object(MergePhase, "_collect_encoded_chunks", return_value={
-                    "h265+slow": [_encoded_chunk(encoded_path, "chunk_0", "h265+slow")],
+                    _make_strategy_by_name("h265+slow"): [_encoded_chunk(encoded_path, "chunk_0", "h265+slow")],
                 }),
                 patch("pyqenc.phases.merge.MergePhase._measure_quality", return_value=({}, False, None)),
             ):

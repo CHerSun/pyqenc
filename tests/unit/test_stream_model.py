@@ -623,6 +623,30 @@ class TestIdentitiesAreHashable:
         assert len({_strategy(), _strategy(), _chunk(), _chunk()}) == 2
         assert len({_chunk(), _chunk(end=2.0)}) == 2
 
+    def test_happy_path_a_chunk_as_the_pipeline_builds_it_is_a_key(self) -> None:
+        """A chunk as the pipeline builds it is a table key: stream info from
+        ffprobe with every fact set, plus the path extraction materializes.
+        The encoding phase keys its pairs by chunks, so a list or a dict
+        field appearing on a stream info would break it for every chunk."""
+        info = VideoStreamInfo.from_ffprobe({
+            "index": 0, "codec_name": "hevc", "width": 1920, "height": 1080, "pix_fmt": "yuv420p10le",
+            "r_frame_rate": "24000/1001", "sample_aspect_ratio": "1:1",
+            "start_time": "0.0", "duration": "5964.48",
+            "tags": {"language": "eng", "title": "Feature"},
+        })
+        extended = ExtendedVideoStream(
+            stream=VideoStream(
+                file=_file(),
+                info=copy.replace(info, extracted_path=LongPath("video.mkv")),
+            ),
+            frame_count=142_932,
+            crop=CropParams(top=140, bottom=140),
+        )
+        chunk = VideoStreamChunk(stream=extended, start_timestamp=12.5, end_timestamp=20.25, frame_count=187)
+
+        assert {chunk: "found"}[chunk] == "found"
+        assert hash(chunk) == hash(copy.replace(chunk, frame_count=187))
+
     @given(
         profile_args=st.lists(st.text(max_size=8), max_size=4),
         crop=st.tuples(

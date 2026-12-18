@@ -188,6 +188,8 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-18, step 1 of the strategy/chunk identity):** a `Strategy` and a `VideoStreamChunk` can be hashed — `CropParams` and `CodecConfig` are frozen, and the four list fields are tuples (`Strategy.profile_args`; `CodecConfig.presets`, `pre_input_args`, `encoder_args`). Config and YAML still hand over lists, and the dumped identity of every bundled strategy is unchanged. The tables keyed by a display name or a chunk id (the rest of this group) follow one phase at a time.
 
+**Status note (2026-12-18, step 2 of the strategy/chunk identity):** the encoding phase keys its pairs and its winners by the objects — the pair ledger by `(VideoStreamChunk, Strategy)`, the winners under their `Strategy` — and merge and optimization read them the same way; the maps that turned a chunk or a strategy into a name and back are gone, and log lines still print the names. Still keyed by name, for the next step: the winner scan's per-strategy tables and the presentation anchor, `quality_labels`, and merge's pending reasons.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.

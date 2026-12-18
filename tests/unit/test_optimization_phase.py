@@ -1479,7 +1479,7 @@ class TestFixedComparedExecute:
                         strategy_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
                         {"quality": "18.0", "frame_count": 24, "metrics": metrics[display]},
                     )
-                    result.encoded_chunks.setdefault(display, []).append(
+                    result.encoded_chunks.setdefault(strategy, []).append(
                         _build_encoded_chunk(
                             chunk=chunk, strategy=strategy,
                             path=mkv, frame_count=24,
@@ -1723,7 +1723,7 @@ class TestFixedAlwaysRuns:
 
         async def _fake_parallel(**_kwargs: object) -> _EncodingResult:
             result = _EncodingResult()
-            result.encoded_chunks[strategy.display_name()] = [
+            result.encoded_chunks[strategy] = [
                 _build_encoded_chunk(chunk=chunks[0], strategy=strategy, path=mkv, frame_count=24)
             ]
             return result
@@ -1800,7 +1800,7 @@ class TestFixedAlwaysRuns:
                 {"quality": "18.0", "frame_count": 24,
                  "metrics": {"vmaf-median": 93.0}},
             )
-            result.encoded_chunks[pending.display_name()] = [
+            result.encoded_chunks[pending] = [
                 _build_encoded_chunk(chunk=chunks[0], strategy=pending, path=mkv_b, frame_count=24)
             ]
             return result

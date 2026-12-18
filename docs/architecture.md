@@ -570,6 +570,7 @@ All models are Pydantic and derive from `Model` (`pyqenc/base_model.py`), which 
 - Validation runs on construction, on attribute assignment and on `copy.replace()` — an instance is changed only through `copy.replace()`, whose keyword names are the field names.
 - A field the model does not declare is an error, in constructor keywords and in YAML alike: a typo in a config key or in a sidecar key fails loudly instead of doing nothing.
 - A fingerprint is taken from `identity_dump_json()`: the canonical JSON without the fields marked `FingerprintExcluded`, on the model itself and on a model it holds directly. The mark sits on the field's own definition; nothing elsewhere lists field names.
+- A `Strategy`, a `VideoStreamChunk` and an `EncodedChunk` are frozen values that hash, so a phase keys its tables by the object itself: the encoding phase's pairs are `(VideoStreamChunk, Strategy)`, its winners are grouped under their `Strategy`, and merge and optimization read them the same way — never a display name or a chunk id matched back to the object.
 
 | Model | Purpose |
 |-------|---------|

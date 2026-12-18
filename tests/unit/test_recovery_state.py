@@ -17,19 +17,40 @@ import pytest
 import yaml
 
 from pyqenc.app_config import load_app_config
-from pyqenc.models import ArtifactState
+from pyqenc.models import ArtifactState, CropParams
 from pyqenc.phases.encoding import _recover_pairs as recover_attempts
-from pyqenc.stream_model import EncodedChunk
+from pyqenc.stream_model import (
+    EncodedChunk,
+    ExtendedVideoStream,
+    File,
+    VideoStream,
+    VideoStreamChunk,
+    VideoStreamInfo,
+)
 from pyqenc.utils.yaml_utils import write_yaml_atomic
 
 _STRATEGY_OBJ = next(
     s for s in load_app_config(default_only=True).build_encoding_plan(optimize=True, measure=True).strategies
     if s.preset == "slow" and s.profile == "h265-aq"
 )
-_CHUNK_ID   = "00꞉00꞉00․000-00꞉00꞉13․330"
-_STRATEGY   = _STRATEGY_OBJ.display_name()
 _SAFE_STRAT = _STRATEGY_OBJ.safe_name()
 _QUALITY     = Decimal("20.5")
+
+
+def _chunk(start: float, end: float) -> VideoStreamChunk:
+    """A chunk over the window ``[start, end)`` — its safe name is the window in its on-disk spelling."""
+    return VideoStreamChunk(
+        stream=ExtendedVideoStream(
+            stream=VideoStream(file=File(path=Path("source.mkv")), info=VideoStreamInfo(track_id=0)),
+            frame_count=0,
+            crop=CropParams(),
+        ),
+        start_timestamp=start, end_timestamp=end, frame_count=0,
+    )
+
+
+_CHUNK   = _chunk(0.0, 13.33)
+_CHUNK_ID = _CHUNK.safe_name()
 
 
 def _encoded_dir(work_dir: Path) -> Path:
@@ -66,15 +87,15 @@ class TestRecoverAttemptsAbsent:
     """ABSENT: no winner mkv+yaml in encoded/."""
 
     def test_absent_when_no_encoded_dir(self, tmp_path: Path) -> None:
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.ABSENT
 
     def test_absent_pair_is_in_pending(self, tmp_path: Path) -> None:
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        assert (_CHUNK_ID, _STRATEGY) in result.pending
+        assert (_CHUNK, _STRATEGY_OBJ) in result.pending
 
     def test_partial_when_mkv_present_but_no_sidecar(self, tmp_path: Path) -> None:
         """A winner .mkv without its .yaml sidecar is PARTIAL — the product
@@ -84,11 +105,11 @@ class TestRecoverAttemptsAbsent:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / EncodedChunk.format_winner_file_name(_CHUNK_ID)).write_bytes(b"\x00" * 64)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.PARTIAL
-        assert (_CHUNK_ID, _STRATEGY) in result.pending
+        assert (_CHUNK, _STRATEGY_OBJ) in result.pending
 
     def test_absent_when_only_encoding_dir_has_attempts(self, tmp_path: Path) -> None:
         """Attempt files in encoding/ (no winner in encoded/) → ABSENT —
@@ -97,9 +118,9 @@ class TestRecoverAttemptsAbsent:
         enc_dir.mkdir(parents=True, exist_ok=True)
         (enc_dir / EncodedChunk.format_attempt_file_name(_CHUNK_ID, _QUALITY)).write_bytes(b"\x00" * 64)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.ABSENT
 
 
@@ -117,12 +138,12 @@ class TestAttemptAwareCompleteness:
         self._video_only_winner(tmp_path)
 
         result = recover_attempts(
-            tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+            tmp_path, [_CHUNK], [_STRATEGY_OBJ],
             require_winner_sidecar=False,
         )
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.COMPLETE
-        assert (_CHUNK_ID, _STRATEGY) not in result.pending
+        assert (_CHUNK, _STRATEGY_OBJ) not in result.pending
 
     def test_video_only_partial_when_attempts_measured(self, tmp_path: Path) -> None:
         """The upgrade path: an attempt-measuring rerun sees the sidecar-less
@@ -130,11 +151,11 @@ class TestAttemptAwareCompleteness:
         place."""
         self._video_only_winner(tmp_path)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.PARTIAL
-        assert (_CHUNK_ID, _STRATEGY) in result.pending
+        assert (_CHUNK, _STRATEGY_OBJ) in result.pending
 
 
 class TestRecoverAttemptsComplete:
@@ -144,9 +165,9 @@ class TestRecoverAttemptsComplete:
         out_dir = _encoded_dir(tmp_path)
         winning = _make_complete_pair(out_dir)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state        == ArtifactState.COMPLETE
         assert pair.winning_file == winning
 
@@ -154,17 +175,17 @@ class TestRecoverAttemptsComplete:
         out_dir = _encoded_dir(tmp_path)
         _make_complete_pair(out_dir)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        assert (_CHUNK_ID, _STRATEGY) not in result.pending
+        assert (_CHUNK, _STRATEGY_OBJ) not in result.pending
 
     def test_winning_file_exists(self, tmp_path: Path) -> None:
         out_dir = _encoded_dir(tmp_path)
         _make_complete_pair(out_dir)
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        pair = result.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = result.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.winning_file is not None
         assert pair.winning_file.exists()
 
@@ -178,29 +199,29 @@ class TestRecoverAttemptsComplete:
             yaml.dump({"quality": str(_QUALITY)}), encoding="utf-8",
         )
 
-        result = recover_attempts(tmp_path, [_CHUNK_ID], [_STRATEGY_OBJ],
+        result = recover_attempts(tmp_path, [_CHUNK], [_STRATEGY_OBJ],
                            require_winner_sidecar=True)
-        assert result.pairs[(_CHUNK_ID, _STRATEGY)].state == ArtifactState.ABSENT
+        assert result.pairs[(_CHUNK, _STRATEGY_OBJ)].state == ArtifactState.ABSENT
 
 
 class TestRecoverAttemptsMultiplePairs:
     """Mixed states across multiple (chunk_id, strategy) pairs."""
 
     def test_mixed_states_counted_correctly(self, tmp_path: Path) -> None:
-        chunk_a = "00꞉00꞉00․000-00꞉00꞉10․000"
-        chunk_b = "00꞉00꞉10․000-00꞉00꞉20․000"
+        chunk_a = _chunk(0.0, 10.0)
+        chunk_b = _chunk(10.0, 20.0)
         out_dir = _encoded_dir(tmp_path)
-        _make_complete_pair(out_dir, chunk_id=chunk_a)
+        _make_complete_pair(out_dir, chunk_id=chunk_a.safe_name())
         # chunk_b: nothing written
 
         result = recover_attempts(
             tmp_path, [chunk_a, chunk_b], [_STRATEGY_OBJ],
                 require_winner_sidecar=True,
         )
-        assert result.pairs[(chunk_a, _STRATEGY)].state == ArtifactState.COMPLETE
-        assert result.pairs[(chunk_b, _STRATEGY)].state == ArtifactState.ABSENT
-        assert (chunk_b, _STRATEGY) in result.pending
-        assert (chunk_a, _STRATEGY) not in result.pending
+        assert result.pairs[(chunk_a, _STRATEGY_OBJ)].state == ArtifactState.COMPLETE
+        assert result.pairs[(chunk_b, _STRATEGY_OBJ)].state == ArtifactState.ABSENT
+        assert (chunk_b, _STRATEGY_OBJ) in result.pending
+        assert (chunk_a, _STRATEGY_OBJ) not in result.pending
 
 
 # ---------------------------------------------------------------------------
