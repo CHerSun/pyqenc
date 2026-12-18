@@ -67,7 +67,9 @@ class MetricInfo(ABC):
                            Slightly above ``lossless_value`` to leave headroom.
         comparison_range:  Practical value span used *only* as the cross-metric
                            equalizer in ``_score_attempt``'s composite score
-                           (deficit / comparison_range, summed over targets).
+                           (deficit / comparison_range, summed over targets)
+                           and in the soft-target funding budget, which
+                           ``encoding.funding_scale`` multiplies.
                            Only the RATIOS across metrics matter — a uniform
                            rescale of all four divides every score by the same
                            constant and changes no decision. Basis: the
