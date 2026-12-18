@@ -186,6 +186,8 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-15, after the audio-chain identity):** an audio output carries the chain that produces it — `AudioOutput.chain` holds the `ResolvedChain`, and the output's name is composed from the stream and that chain; no site passes a chain's name and an extension separately to be matched up, and the audio phase resolves its chains once (for recovery) instead of again for execution. `AudioOutput` is defined in `pyqenc/audio/chain.py`: the chain module already imports `stream_model`, so the reverse import would be circular.
 
+**Status note (2026-12-18, step 1 of the strategy/chunk identity):** a `Strategy` and a `VideoStreamChunk` can be hashed — `CropParams` and `CodecConfig` are frozen, and the four list fields are tuples (`Strategy.profile_args`; `CodecConfig.presets`, `pre_input_args`, `encoder_args`). Config and YAML still hand over lists, and the dumped identity of every bundled strategy is unchanged. The tables keyed by a display name or a chunk id (the rest of this group) follow one phase at a time.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.

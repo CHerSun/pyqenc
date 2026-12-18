@@ -10,7 +10,7 @@ serialisation.
 
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import Enum, IntEnum
 from fractions import Fraction
@@ -437,7 +437,7 @@ class Strategy(Model):
     preset:       str
     profile:      str
     codec:        CodecConfig
-    profile_args: list[str]
+    profile_args: tuple[str, ...]
 
     @property
     def fingerprint(self) -> Fingerprint:
@@ -515,7 +515,7 @@ class Strategy(Model):
                         ``'{input}'`` sentinel.
         """
 
-        def _expand(args: list[str]) -> list[str]:
+        def _expand(args: Sequence[str]) -> list[str]:
             quality_str = str(quality)
             result: list[str] = []
             for arg in args:
@@ -859,7 +859,10 @@ def quality_alignment_error(
 
 
 class CodecConfig(Model):
-    """Configuration for a video codec.
+    """Configuration for a video codec — a frozen value.
+
+    Frozen, and its three argument lists are tuples, so that a
+    :class:`Strategy` holding it is hashable and can key a table.
 
     Two groups of fields are marked :class:`~pyqenc.base_model.FingerprintExcluded`:
     a strategy's fingerprint (``Strategy.fingerprint``) ignores them.
@@ -918,8 +921,10 @@ class CodecConfig(Model):
                            filter leaves no empty chain segment behind (a
                            trailing option ``:`` may remain; ffmpeg tolerates
                            it).
-        presets:         List of presets supported by this encoder.
+        presets:         Names of the presets supported by this encoder.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     name:                   Annotated[str, FingerprintExcluded]
     quality_label:          Annotated[str, FingerprintExcluded]
@@ -929,9 +934,9 @@ class CodecConfig(Model):
     default_preset:         Annotated[str, FingerprintExcluded]
     resolution_granularity: int                                   = 2
     quality_max_step:       Annotated[Decimal | None, FingerprintExcluded] = None
-    presets:                Annotated[list[str], FingerprintExcluded]    = Field(default_factory=list)
-    pre_input_args:         list[str]                              = Field(default_factory=list)
-    encoder_args:           list[str]                              = Field(default_factory=list)
+    presets:                Annotated[tuple[str, ...], FingerprintExcluded] = ()
+    pre_input_args:         tuple[str, ...]                         = ()
+    encoder_args:           tuple[str, ...]                         = ()
 
     @classmethod
     def from_config(cls, key: str, entry: dict) -> Self:
@@ -953,15 +958,15 @@ class CodecConfig(Model):
 
     @model_validator(mode="after")
     def _validate_default_preset(self) -> Self:
-        """Ensure ``default_preset`` is a member of ``presets``.
+        """Ensure ``default_preset`` is one of ``presets``.
 
         Raises:
-            ValueError: If ``default_preset`` is not in the ``presets`` list.
+            ValueError: If ``default_preset`` is not one of ``presets``.
         """
         if self.default_preset not in self.presets:
             raise ValueError(
                 f"Codec '{self.name}': default_preset '{self.default_preset}' "
-                f"is not in the presets list {self.presets}."
+                f"is not in the presets list {', '.join(self.presets)}."
             )
         return self
 
@@ -1124,7 +1129,10 @@ class Resolution(Model):
 # ---------------------------------------------------------------------------
 
 class CropParams(Model):
-    """Black border crop parameters.
+    """Black border crop parameters — a frozen value.
+
+    Frozen because a chunk's identity includes its crop: a chunk and an
+    attempt are hashable only if every model they hold is.
 
     Attributes:
         top:    Pixels to crop from top.
@@ -1132,6 +1140,8 @@ class CropParams(Model):
         left:   Pixels to crop from left.
         right:  Pixels to crop from right.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     top:    int = 0
     bottom: int = 0

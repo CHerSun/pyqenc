@@ -923,7 +923,7 @@ class AppConfig(Model):
                 if preset_part not in codec.presets:
                     raise ValueError(
                         f"Preset '{preset_part}' not supported by codec '{codec.name}'. "
-                        f"Supported presets: {codec.presets}"
+                        f"Supported presets: {', '.join(codec.presets)}"
                     )
                 presets_to_use = [preset_part]
 

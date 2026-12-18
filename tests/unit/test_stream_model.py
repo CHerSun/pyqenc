@@ -7,6 +7,8 @@ casts at use sites), unique-slice dumps (no composed references leak),
 filesystem-name primitives.
 """
 
+import copy
+from collections.abc import Sequence
 from decimal import Decimal
 from fractions import Fraction
 
@@ -577,7 +579,8 @@ class TestStrategyTwoNames:
 # Artifact payload entities (spec 2026-09-28 artifact-model, Req 2)
 # ---------------------------------------------------------------------------
 
-def _strategy() -> Strategy:
+def _strategy(profile_args: Sequence[str] = ()) -> Strategy:
+    """A strategy of the ``h265-aq`` profile at preset ``slow``, with the given profile arguments."""
     return Strategy(
         preset="slow", profile="h265-aq",
         codec=CodecConfig(
@@ -586,8 +589,82 @@ def _strategy() -> Strategy:
             quality_label="CRF", quality_granularity=Decimal("0.5"),
             quality_range=(Decimal(0), Decimal(51)), presets=["slow"],
         ),
-            profile_args=[],
+            profile_args=list(profile_args),
         )
+
+
+_NO_CROP = CropParams()
+"""A crop that crops nothing — a value, shared by every chunk built without one."""
+
+
+def _chunk(*, crop: CropParams = _NO_CROP, start: float = 0.0, end: float = 1.043) -> VideoStreamChunk:
+    """A chunk of the test video over the given window, carrying the given crop."""
+    return VideoStreamChunk(
+        stream=ExtendedVideoStream(stream=_video_stream(), frame_count=142_932, crop=crop),
+        start_timestamp=start,
+        end_timestamp=end,
+        frame_count=25,
+    )
+
+
+class TestIdentitiesAreHashable:
+    """A strategy and a chunk are values: equal ones are one table key."""
+
+    def test_happy_path_equal_identities_are_one_key(self) -> None:
+        """Bug guarded: ``hash()`` of a strategy or of a chunk raised
+        ``TypeError`` — a codec and a crop were not frozen, and a codec and a
+        strategy carried list fields — so the phases keyed their tables by
+        display names and chunk ids and matched the objects back. Equal
+        values are one key; different values are two."""
+        table = {_strategy(): "strategy", _chunk(): "chunk"}
+
+        assert table[_strategy()] == "strategy"
+        assert table[_chunk()] == "chunk"
+        assert len({_strategy(), _strategy(), _chunk(), _chunk()}) == 2
+        assert len({_chunk(), _chunk(end=2.0)}) == 2
+
+    @given(
+        profile_args=st.lists(st.text(max_size=8), max_size=4),
+        crop=st.tuples(
+            st.integers(min_value=0, max_value=4000), st.integers(min_value=0, max_value=4000),
+            st.integers(min_value=0, max_value=4000), st.integers(min_value=0, max_value=4000),
+        ),
+        window=st.tuples(
+            st.floats(min_value=0.0, max_value=3600.0, width=32),
+            st.floats(min_value=0.0, max_value=3600.0, width=32),
+        ),
+    )
+    def test_properties_equal_values_are_one_key_whatever_they_carry(
+        self,
+        profile_args: list[str],
+        crop: tuple[int, int, int, int],
+        window: tuple[float, float],
+    ) -> None:
+        """For any profile arguments (handed over as a list, the config's
+        form), any crop and any window: two strategies built from the same
+        values are one key, and so are two chunks."""
+        as_list = _strategy(profile_args)
+        as_tuple = _strategy(tuple(profile_args))
+        borders = CropParams(top=crop[0], bottom=crop[1], left=crop[2], right=crop[3])
+        chunk = _chunk(crop=borders, start=window[0], end=window[1])
+
+        assert as_list == as_tuple
+        assert as_list in {as_tuple}
+        assert chunk in {_chunk(crop=borders, start=window[0], end=window[1])}
+
+    def test_error_handling_a_frozen_field_refuses_assignment(self) -> None:
+        """The codec and the crop are frozen values — the condition of the
+        hash above. Assigning to a field is refused; a changed value is built
+        with ``copy.replace()``."""
+        codec = _strategy().codec
+        crop = _chunk().stream.crop
+
+        with pytest.raises(ValidationError):
+            codec.default_quality = Decimal(18)  # ty: ignore[invalid-assignment] — refusal is the test's subject
+        with pytest.raises(ValidationError):
+            crop.top = 8  # ty: ignore[invalid-assignment] — refusal is the test's subject
+
+        assert copy.replace(crop, top=8).top == 8
 
 
 class TestChaptersPayload:

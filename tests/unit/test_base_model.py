@@ -29,8 +29,11 @@ from pyqenc.models import Strategy
 from pyqenc.stream_model import AudioStreamInfo, File, VideoStream, VideoStreamInfo
 from pyqenc.utils.yaml_utils import load_model, save_model, write_yaml_atomic
 
-# A codec of the bundled config: its validators, range and presets are the real ones.
-_CODEC = next(iter(load_app_config(default_only=True).codecs.values()))
+# The bundled config: its validators, ranges and presets are the real ones.
+_CONFIG = load_app_config(default_only=True)
+"""A config of the bundled defaults — its sections are what the CLI overrides assign to."""
+_CODEC = next(iter(_CONFIG.codecs.values()))
+"""A codec of the bundled config."""
 _QUALITY_RANGE = sorted(_CODEC.quality_range)
 
 _MODEL_COPY_UPDATE: re.Pattern[str] = re.compile(r"\.model_copy\(\s*update\s*=")
@@ -139,23 +142,27 @@ class TestReplaceRejects:
 # ---------------------------------------------------------------------------
 
 class TestAssignmentIsValidated:
+    """Assignment is the CLI overrides' path — they assign to config sections directly."""
+
     def test_happy_path_valid_assignment(self) -> None:
         """A valid value assigned to a field is stored."""
-        codec = copy.deepcopy(_CODEC)
-        quality = _CODEC.default_quality + _CODEC.quality_granularity
+        config = copy.deepcopy(_CONFIG)
+        sampling = _CONFIG.measurement.sampling + 1
 
-        codec.default_quality = quality
+        config.measurement.sampling = sampling
 
-        assert codec.default_quality == quality
+        assert config.measurement.sampling == sampling
 
-    def test_error_handling_assignment_breaking_a_validator(self) -> None:
+    def test_error_handling_assignment_breaking_a_constraint(self) -> None:
         """Bug guarded: on most models an assignment stored anything — the CLI
-        overrides assign to config models directly. A validator-breaking value is
-        refused."""
-        codec = copy.deepcopy(_CODEC)
+        overrides assign to config models directly. A value outside the
+        field's constraint is refused and not stored."""
+        config = copy.deepcopy(_CONFIG)
 
         with pytest.raises(ValidationError):
-            codec.default_preset = "no-such-preset"
+            config.measurement.sampling = 0
+
+        assert config.measurement.sampling == _CONFIG.measurement.sampling
 
 
 class TestUnknownFieldIsRejected:
@@ -248,7 +255,7 @@ class TestIdentityDump:
         )
         retuned = copy.replace(
             strategy,
-            codec=copy.replace(codec, encoder_args=[*codec.encoder_args, "-tune", "film"]),
+            codec=copy.replace(codec, encoder_args=(*codec.encoder_args, "-tune", "film")),
         )
 
         assert steered.fingerprint == strategy.fingerprint
