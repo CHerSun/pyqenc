@@ -296,20 +296,20 @@ _FUNDING_COST   = "max"    # soft shortfalls -> cost: max | sum
 _MIN_PASS_SCORE = 1e-9
 
 
-def _miss_allowance(target: QualityTarget) -> float:
-    """The worst raw miss a soft target may carry and stay fundable.
+def _surplus_span(target: QualityTarget) -> float:
+    """The span a passing target's surplus is measured against for funding.
 
-    ``max(1, min(comparison_range, 100 - bar))``: never more than one
-    practical value-span of degradation, never more than the headroom to the
-    metric max, never less than one point (a bar pinned at the max keeps
-    noise-level grace instead of collapsing into a hard target).
+    ``min(comparison_range, metric max - bar)`` — the leftover range above
+    the bar once that is narrower than the comparison range.  ``0.0`` for a
+    bar at or above the metric maximum: nothing can sit above it, so
+    nothing funds.
     """
     info = target.identity.metric.info
-    return max(1.0, min(info.comparison_range, 100.0 - target.value))
+    return max(min(info.comparison_range, info.lossless_value - target.value), 0.0)
 
 
 def _funding_budget(vouchers: Mapping[MetricStatKey, float], funding: FundingPolicy) -> float:
-    """Aggregate capped per-target vouchers into the funding budget.
+    """Aggregate per-target vouchers into the funding budget.
 
     The scale multiplies the aggregation first; the maximum caps the scaled
     value — the cap is the absolute bound on the normalized budget, never a
@@ -350,9 +350,9 @@ class _Judgement(NamedTuple):
 
     Attributes:
         score:          The signed composite score (see ``_score_attempt``).
-        funded_misses:  ``(target, raw shortfall)`` for every soft target
-                        missing within its allowance — the funding candidates
-                        the score then admits or rejects by budget.
+        funded_misses:  ``(target, raw shortfall)`` for every soft target that
+                        misses — the funding candidates the score then admits
+                        or rejects by budget.
     """
 
     score:          float
@@ -367,9 +367,10 @@ def _judge_attempt(
     """Judge one attempt in a single pass: the score and the funded misses.
 
     The decision core every verdict readout derives from — the per-target
-    classification (pass / fundable miss / fail) and the funding budget
-    check live here and nowhere else. Only passing hard targets feed the
-    budget; a passing soft target never does.
+    classification (pass / soft miss / fail) and the funding budget check
+    live here and nowhere else. Only passing hard targets feed the budget,
+    each with its surplus over :func:`_surplus_span`; a passing soft target
+    never does.
 
     Args:
         metrics:         The targeted metric subset, already normalized.
@@ -395,10 +396,10 @@ def _judge_attempt(
     fail_score   = 0.0
     pass_score   = 0.0
     any_fail     = False
-    vouchers: dict[MetricStatKey, float] = {}   # capped normalized surpluses of passing hard targets
-    costs:     list[float]     = []   # normalized shortfalls of fundable soft misses
+    vouchers: dict[MetricStatKey, float] = {}   # surpluses of passing hard targets over their spans
+    costs:     list[float]     = []   # normalized shortfalls of soft misses
     margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
-    funded:    list[tuple[QualityTarget, float]] = []  # in-allowance soft misses
+    funded:    list[tuple[QualityTarget, float]] = []  # soft misses
 
     for target in quality_targets:
         actual = metrics[target.identity]
@@ -416,11 +417,14 @@ def _judge_attempt(
             pass_score += normalized
             # Soft targets do not fund: with min or mean aggregation their
             # vouchers make the budget unstable, so it comes from passing
-            # hard targets only.
+            # hard targets only.  A surplus counts against the room above
+            # its bar, not the full range: near the metric maximum every
+            # point of it is expensive in bits and would look negligible.
             if not target.soft:
-                vouchers[target.identity] = min(normalized, 1.0)
+                span = _surplus_span(target)
+                vouchers[target.identity] = deficit / span if span > 0.0 else 0.0
             margins.append((deficit, info.acceptance_delta))
-        elif target.soft and -deficit <= _miss_allowance(target):
+        elif target.soft:
             costs.append(-normalized)
             margins.append((-deficit, info.acceptance_delta))
             funded.append((target, -deficit))
@@ -463,14 +467,13 @@ def _score_attempt(
     - Positive: the attempt passes — hard targets all met and every soft
       miss funded (spec 2026-12-08 soft-target-funding): two normalized
       numbers decide, ``cost = max(shortfall / comparison_range)`` over
-      in-allowance soft misses against ``budget = min over passing hard
-      targets of min(surplus / comparison_range, 1.0)``, scaled by the
-      policy's scale and capped at its maximum.  Value is
+      the soft misses against ``budget = min over passing hard targets of
+      surplus / _surplus_span``, scaled by the policy's scale and capped at
+      its maximum.  Value is
       ``sum(surplus / comparison_range) - sum(shortfall / comparison_range)``.
-    - Negative: at least one target fails — a hard miss, a soft miss beyond
-      its allowance, or a soft miss whose cost exceeds the budget.
-      Value is ``sum(deficit / comparison_range)`` for failing targets,
-      unfunded soft shortfalls included.
+    - Negative: at least one target fails — a hard miss or a soft miss whose
+      cost exceeds the budget.  Value is ``sum(deficit / comparison_range)``
+      for failing targets, unfunded soft shortfalls included.
 
     ``abs(score)`` measures distance from the sweet spot — closest to zero = best attempt.
 
@@ -503,8 +506,8 @@ class QualityVerdict(Enum):
         PASS:   Every target met strictly.
         FUNDED: Hard targets met and every soft miss funded by the passing
                 hard targets' surpluses (spec 2026-12-08 soft-target-funding).
-        MISS:   A hard miss, a soft miss beyond its allowance, an unfunded
-                miss, or a target missing from the measured set.
+        MISS:   A hard miss, a soft miss the budget does not cover, or a
+                target missing from the measured set.
     """
 
     PASS   = "pass"
@@ -740,10 +743,10 @@ class QualitySearch:
     ) -> QualityVerdict:
         """The verdict taxonomy's single point of truth.
 
-        Hard targets must pass and every soft miss must be fundable (spec
-        2026-12-08 soft-target-funding) — the same rule the search scorer
-        applies, exposed for every live verdict (encoding attempt lines,
-        the winner scan, merge). A target whose identity is missing from
+        Hard targets must pass and the budget must cover every soft miss
+        (spec 2026-12-08 soft-target-funding) — the same rule the search
+        scorer applies, exposed for every live verdict (encoding attempt
+        lines, the winner scan, merge). A target whose identity is missing from
         *metrics* counts as failed.
 
         Args:

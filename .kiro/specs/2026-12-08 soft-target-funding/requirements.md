@@ -46,8 +46,13 @@ CRF floor for one unreachable stat) — not size reduction as such.
    **cost** = max over soft shortfalls, **budget** = mean over capped
    vouchers, capped at 1.0 — and shall return a non-negative score iff
    `cost <= budget`.
+   *Superseded 2026-12-18 (user ruling): budget = min over passing hard
+   targets of `surplus / min(comparison_range, metric max − bar)` — no 1.0
+   cap; every soft miss is a cost.*
 4. If a soft target's shortfall exceeds its allowance, the scorer shall
    treat the attempt as failing that target (structural miss, unfundable).
+   *Removed 2026-12-18 (user ruling): no allowance — a soft miss is fundable
+   while its cost fits the budget; `funding_max` alone bounds the depth.*
 5. If any hard target fails, the scorer shall return a negative score
    regardless of the vouchers (no budget applies).
 6. The scorer shall return `0.0` (early acceptance) when every target is

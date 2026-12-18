@@ -69,7 +69,10 @@ class MetricInfo(ABC):
                            equalizer in ``_score_attempt``'s composite score
                            (deficit / comparison_range, summed over targets)
                            and in the soft-target funding budget, which
-                           ``encoding.funding_scale`` multiplies.
+                           ``encoding.funding_scale`` multiplies — a hard
+                           target's fundable surplus is divided by the smaller
+                           of this range and the room between its bar and
+                           ``lossless_value``.
                            Only the RATIOS across metrics matter — a uniform
                            rescale of all four divides every score by the same
                            constant and changes no decision. Basis: the

@@ -869,12 +869,12 @@ class TestScoreAttemptFunding:
     """Funded soft-miss scoring (spec 2026-12-08 soft-target-funding).
 
     Bug guarded: a chunk whose single metric cannot reach its bar dragged
-    the walk to the quality floor with no pass anywhere. Funding lets an
-    in-allowance soft miss pass on the strength of the other targets'
-    surpluses — while never funding a hard miss, a beyond-allowance miss,
-    or a miss the voucher budget cannot cover.
+    the walk to the quality floor with no pass anywhere. Funding lets a
+    soft miss pass on the strength of the hard targets' surpluses — while
+    never funding a hard miss or a miss the budget cannot cover.
 
-    Validates: spec 2026-12-08 soft-target-funding, Req 3-6.
+    Validates: spec 2026-12-08 soft-target-funding, Req 3-6 (Req 3-4 as
+    superseded 2026-12-18).
     """
 
     TARGETS: ClassVar[list[QualityTarget]] = [
@@ -883,7 +883,8 @@ class TestScoreAttemptFunding:
     ]
 
     def test_funded_soft_miss_returns_positive(self):
-        """ssim surplus 1.0 (voucher 0.2) funds a 1.4-point vmaf-min miss (cost 0.0875)."""
+        """ssim surplus 1.0 over a bar with 1.5 points of room (voucher 0.667)
+        funds a 1.4-point vmaf-min miss (cost 0.0875)."""
         score = _score_attempt(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS, FUNDING)
         assert score > 0.0
 
@@ -892,16 +893,16 @@ class TestScoreAttemptFunding:
         score = _score_attempt(_tm(vmaf_min=92.6, ssim_median=99.5), self.TARGETS, FUNDING)
         assert score == 0.0
 
-    def test_beyond_allowance_soft_miss_returns_negative(self):
-        """A miss deeper than the allowance (7.3 for vmaf-min at 92.7) is structural."""
-        assert _score_attempt(_tm(vmaf_min=84.7, ssim_median=99.5), self.TARGETS, FUNDING) < 0.0
+    def test_soft_miss_deeper_than_the_budget_returns_negative(self):
+        """A 12.7-point vmaf-min miss (cost 0.79) is past the 0.667 budget."""
+        assert _score_attempt(_tm(vmaf_min=80.0, ssim_median=99.5), self.TARGETS, FUNDING) < 0.0
 
     def test_hard_miss_returns_negative_despite_rich_vouchers(self):
         """No budget applies while any hard target misses (Req 5)."""
         assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.0), self.TARGETS, FUNDING) < 0.0
 
     def test_unfunded_soft_miss_returns_negative(self):
-        """A thin voucher (ssim 98.6 -> 0.02) cannot cover the 0.0875 cost."""
+        """A thin voucher (ssim 98.6 -> 0.067) cannot cover the 0.0875 cost."""
         assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS, FUNDING) < 0.0
 
     def test_search_elects_funded_attempt_as_met(self):
@@ -944,7 +945,7 @@ class TestVerdictTaxonomy:
         )
 
     def test_funded_soft_miss_is_funded(self):
-        """An in-allowance soft miss covered by vouchers reports FUNDED."""
+        """A soft miss covered by the budget reports FUNDED."""
         assert (
             QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS, FUNDING)
             is QualityVerdict.FUNDED
@@ -968,6 +969,50 @@ class TestVerdictTaxonomy:
         """The unmeasured/no-bar domain carries the vacuous PASS."""
         assert QualitySearch.verdict(_tm(), [], FUNDING) is QualityVerdict.PASS
 
+class TestFundingSurplusSpan:
+    """What a passing hard target's surplus is measured against.
+
+    Bug guarded: the surplus was divided by the whole comparison range, so a
+    bar near the metric maximum — where every point of surplus is expensive —
+    produced a near-zero voucher and soft misses on high profiles were almost
+    never funded.
+
+    Validates: spec 2026-12-08 soft-target-funding, Req 3-4 as superseded
+    2026-12-18 (surplus over the room above the bar; no miss allowance).
+    """
+
+    @staticmethod
+    def _targets(ssim_bar: str) -> list[QualityTarget]:
+        return [QualityTarget.parse(f"ssim-med:{ssim_bar}"), QualityTarget.parse("vmaf-min:~92.7")]
+
+    def test_the_same_surplus_funds_more_above_a_high_bar(self):
+        """ssim +1.0 with 1.5 points of room (voucher 0.667) funds an 8-point
+        vmaf-min miss; the same +1.0 over a bar with the whole 5-point range
+        left (voucher 0.2) does not."""
+        high_bar = _tm(ssim_median=99.5, vmaf_min=84.7)     # 98.5 + 1.0
+        low_bar  = _tm(ssim_median=91.0, vmaf_min=84.7)     # 90.0 + 1.0
+        assert QualitySearch.verdict(high_bar, self._targets("98.5"), FUNDING) is QualityVerdict.FUNDED
+        assert QualitySearch.verdict(low_bar, self._targets("90.0"), FUNDING) is QualityVerdict.MISS
+
+    def test_a_surplus_is_not_capped_at_one_range(self):
+        """psnr-min +30 dB = 1.5 ranges: at scale 0.5 the budget is 0.75, not
+        0.5, and covers a 9.6-point vmaf-min miss (cost 0.6)."""
+        targets = [
+            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=40.0),
+            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=92.7, soft=True),
+        ]
+        measured = _tm(psnr_min=70.0, vmaf_min=83.1)
+        policy   = FundingPolicy(scale=0.5, maximum=1.0)
+        assert QualitySearch.verdict(measured, targets, policy) is QualityVerdict.FUNDED
+
+    def test_a_bar_at_the_metric_maximum_funds_nothing(self):
+        """Nothing can sit above a bar at the metric maximum: the span is zero,
+        the voucher is zero, and any soft miss stays a miss (no division)."""
+        targets  = [QualityTarget.parse("ssim-med:100.0"), QualityTarget.parse("vmaf-min:~92.7")]
+        measured = _tm(ssim_median=100.0, vmaf_min=91.3)
+        assert QualitySearch.verdict(measured, targets, FUNDING) is QualityVerdict.MISS
+
+
 class TestFundingPolicyOrder:
     """The policy's arithmetic: scale first, maximum after (the absolute cap)."""
 
@@ -977,7 +1022,7 @@ class TestFundingPolicyOrder:
     ]
     METRICS: ClassVar[TargetedMetrics] = _tm(psnr_min=44.0, vmaf_min=92.6)
     # Voucher: psnr-min +4/20 = 0.200 (the min — the only passing target).
-    # Cost:    vmaf-min -2.4/16 = 0.150 (within its 5-point allowance).
+    # Cost:    vmaf-min -2.4/16 = 0.150.
 
     def _score(self, scale: float, maximum: float) -> float:
         return _score_attempt(
