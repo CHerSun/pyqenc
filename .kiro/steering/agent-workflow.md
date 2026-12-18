@@ -11,6 +11,7 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 - **Versioning**: [Semantic Versioning](https://semver.org/) — `MAJOR.MINOR.PATCH` in `pyqenc/__init__.py` (`__version__`); `pyproject.toml` reads it dynamically via `tool.setuptools.dynamic`, so bump it there only. Pre-alpha: breaking changes may still land as MINOR bumps.
 - **Commits**: [Conventional Commits](https://www.conventionalcommits.org/) — `type(scope): summary`, lowercase imperative subject, body bullets list only the actual changes (no test results, findings, or verification history). Version bumps are included as a body bullet.
 - Only on convergence with `main` branch. If doing a pull request or direct commit to main - bump the version.
+- A direct commit to `main` bumps the PATCH level by default; the MINOR level belongs to the spec flow (separate branch, single pull request). When the level is in doubt — ask the user.
 - Separate branch for spec implementation with single pull request.
 - Minor changes (non-spec) or hot-fixes could go to main directly.
 
