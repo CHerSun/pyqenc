@@ -11,7 +11,7 @@ flowchart LR
     end
     subgraph ProbePhase
         I[frame count ← timestamps.txt] --> J[ExtendedVideoStream]
-        K[cropdetect on source window] --> J
+        K[cropdetect on 50 keyframes] --> J
         J --> L[probe.yaml]
         J --> H[disk-space estimate]
     end

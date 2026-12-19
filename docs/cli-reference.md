@@ -105,7 +105,7 @@ outputs you care about.
 | ----------------- | -------------------------------------------------------------------------------------- | ----------- |
 | `--crop "VALUES"` | Manual crop: `"top,bottom"` or `"top,bottom,left,right"`. Use `"0,0"` for no cropping. | Auto-detect |
 
-Automatic crop detection uses ffmpeg's `cropdetect` filter. The same crop parameters are applied consistently across all phases. Source remains untouched.
+Automatic crop detection examines 50 evenly spread keyframes with ffmpeg's `cropdetect` filter and applies the crop most of them show; the log states the vote. A source with mixed aspect ratios — the picture filling the frame in only some scenes — needs an explicit `--crop`. The same crop parameters are applied consistently across all phases. Source remains untouched.
 
 > NOTE: ⚠ Change of cropping value midway requires full re-encode.
 
@@ -186,16 +186,15 @@ neither valid pairs nor a profile name fails listing the available profiles.
 A `~` prefix on a pair's value (`vmaf-min:~92.7`, also valid in
 `target_profiles` entries) marks the target **soft**: its bar may be missed by
 a fundable amount. Hard targets (no marker) gate unconditionally. A soft miss
-passes when its normalized shortfall (`shortfall / comparison_range`) stays
-within its allowance — `max(1, min(comparison_range, 100 − bar))` raw points —
-and does not exceed the funding budget aggregated from the passing hard
-targets' surpluses (min of their contributions, each capped at one
-`comparison_range`, scaled by `encoding.funding_scale`, then capped at
-`encoding.funding_max`; a passing soft target never adds to it). A target
-set with no hard target cannot fund — there `~` has no effect. Funded
-attempts and winners log with the `≈` glyph and appear as a `fund ≈` state
-in the winning-limiter distribution; unfunded and beyond-allowance misses
-behave as ordinary misses.
+passes when its normalized shortfall (`shortfall / comparison_range`) does
+not exceed the funding budget — the smallest of the passing hard targets'
+surplus contributions (each the surplus over the smaller of
+`comparison_range` and the room up to 100 above the bar), scaled by
+`encoding.funding_scale`, then capped at `encoding.funding_max`; a passing
+soft target never adds to it. A target set with no hard target cannot fund —
+there `~` has no effect. Funded attempts and winners log with the `≈` glyph
+and appear as a `fund ≈` state in the winning-limiter distribution; unfunded
+misses behave as ordinary misses.
 See [quality-targeting.md](quality-targeting.md) for the reasoning.
 
 ### Target profiles

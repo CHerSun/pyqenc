@@ -556,8 +556,8 @@ _FUNDING_BARS: dict[MetricType, tuple[float, float]] = {
     MetricType.SSIM: (85.0, 98.5),
     MetricType.PSNR: (35.0, 65.0),
 }
-"""Bar ranges that keep the shares drawn below inside every metric's allowance
-and leave a passing hard target enough headroom above its bar to cover them."""
+"""Bar ranges that leave a passing hard target enough headroom above its bar
+to cover the shares drawn below."""
 
 _MAX_FUNDING_SHARE = 0.2
 """Largest normalized surplus or shortfall the generator draws."""
@@ -613,8 +613,8 @@ class TestFundingVerdictProperties:
     """Invariants of the verdict taxonomy (spec 2026-12-08 soft-target-funding).
 
     Guards the funded soft misses through the public verdict: no hard failure
-    is ever funded, no beyond-allowance miss is ever funded, and improving a
-    measurement never flips a pass to a miss.
+    is ever funded, a soft miss is funded exactly while its cost fits the
+    budget, and improving a measurement never flips a pass to a miss.
     """
 
     TARGETS: ClassVar[list[QualityTarget]] = [
@@ -639,11 +639,24 @@ class TestFundingVerdictProperties:
 
     @given(
         ssim=st.floats(min_value=98.5, max_value=100.0),
-        vmin=st.floats(min_value=70.0, max_value=85.3),
+        vmin=st.floats(min_value=70.0, max_value=92.6),
+        scale=st.floats(min_value=0.05, max_value=2.0, allow_nan=False, allow_infinity=False),
+        maximum=st.floats(min_value=0.01, max_value=1.0, allow_nan=False, allow_infinity=False),
     )
-    def test_beyond_allowance_miss_is_never_funded(self, ssim, vmin):
-        """A soft miss deeper than the allowance (7.3 points here) stays a failure."""
-        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, FUNDING) is QualityVerdict.MISS
+    def test_a_soft_miss_is_funded_exactly_while_its_cost_fits_the_budget(
+        self, ssim: float, vmin: float, scale: float, maximum: float,
+    ) -> None:
+        """Funded iff ``cost <= min(voucher * scale, maximum)``, the voucher being
+        the hard surplus over the room above its bar (1.5 points for ssim-med at
+        98.5); no other gate applies to a soft miss (user ruling 2026-12-18 —
+        the miss allowance is gone)."""
+        ssim_info = MetricType.SSIM.info
+        room      = min(ssim_info.comparison_range, ssim_info.lossless_value - 98.5)
+        cost      = (92.7 - vmin) / MetricType.VMAF.info.comparison_range
+        budget    = min((ssim - 98.5) / room * scale, maximum)
+        expected  = QualityVerdict.FUNDED if cost <= budget else QualityVerdict.MISS
+        policy    = FundingPolicy(scale=scale, maximum=maximum)
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, policy) is expected
 
     def test_barely_passing_soft_target_keeps_a_better_attempt_funded(self) -> None:
         """Bug guarded: a soft target that barely passed fed the budget a near-zero

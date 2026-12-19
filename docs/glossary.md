@@ -30,15 +30,17 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   unconditionally. Spec 2026-12-08 soft-target-funding. `≈` never marks a
   target — it is the glyph of approximately equal (funded pass, negligible
   delta).
-- **voucher** — one passing hard target's normalized surplus
-  (`surplus / comparison_range`, capped at 1.0) — the unit of funding; a
-  passing soft target yields none.
-- **allowance** — the worst raw miss a soft target may carry and stay
-  fundable: `max(1, min(comparison_range, 100 − bar))`.
+- **leftover range** — the room from a target's bar up to the metric's
+  maximum (`100 − bar`).
+- **voucher** — one passing hard target's normalized surplus — the unit of
+  funding: the surplus over the smaller of the comparison range and the
+  leftover range; a passing soft target yields none.
 - **funded pass** — an attempt or verdict that passes with soft misses paid
   from the voucher budget; logged with the `≈` glyph, never a SUBOPTIMAL
   escalation. **Budget** and **cost** are the two normalized numbers of the
-  funding decision (min of vouchers vs max of soft shortfalls).
+  funding decision (min of vouchers vs max of soft shortfalls, each
+  shortfall over its comparison range); `funding_max` alone bounds how deep
+  a funded miss can be.
 - **target profile** — a named bundle of quality targets
   (`encoding.target_profiles`; `ultra`/`high`/`medium`/`low` shipped
   all-hard, each with a `~` variant (`high~`) marking the two vmaf targets

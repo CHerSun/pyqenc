@@ -6,9 +6,9 @@ pipeline and owns the two slow video-only operations:
 1. **Frame count** — read primarily from the total line count of the
    extracted ``timestamps.txt`` (exact per-frame PTS list, free); falls back
    to a null-count ffmpeg pass when the file is absent/unreadable.
-2. **Crop detection** — samples the source (through the video stream's own
-   selector) to find black borders; failure falls back to an empty crop with
-   a warning.
+2. **Crop detection** — examines evenly spread keyframes of the source
+   (through the video stream's own selector) and commits the crop most of
+   them show; failure falls back to an empty crop, logged.
 
 Both operations are skipped for audio-only runs because ``ProbePhase`` is not
 inserted into the audio registry.  The phase is the sole producer/owner of
@@ -401,7 +401,6 @@ class ProbePhase(Phase[ProbePhaseResult]):
             crop_source = probe_sidecar.crop_source or CROP_SOURCE_DETECTED
             logger.info("Crop: %s (cached)", crop.display())
         else:
-            logger.info("Detecting crop: %s", video.file.path.name)
             with self._collector.time(AppMetricKey.PROBE, "crop_detect"):
                 crop = detect_crop_parameters(video)
             crop_source = CROP_SOURCE_DETECTED
