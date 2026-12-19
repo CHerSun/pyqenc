@@ -18,10 +18,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector, ConvergenceUpdate
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
     APPROXIMATE_INDICATOR_SYMBOL,
@@ -109,7 +110,7 @@ lazy from pyqenc.utils.visualization import QualityMeasurer
 # Per-attempt / winner sidecars (re-homed, Req 21)
 # ---------------------------------------------------------------------------
 
-class AttemptSidecar(BaseModel):
+class AttemptSidecar(Model):
     """Per-attempt sidecar (``<chunk>.q<quality>.yaml`` — the attempt stem swap).
 
     The INTERNAL intermediate record — the main investment: an encoding
@@ -170,7 +171,7 @@ class AttemptSidecar(BaseModel):
     metrics:     MeasuredMetricsYaml = Field(default_factory=MeasuredMetrics)
 
 
-class WinnerSidecar(BaseModel):
+class WinnerSidecar(Model):
     """Winner result sidecar (``<chunk_id>.yaml`` — the winner stem swap).
 
     The EXTERNAL artifact record: written when the quality search for a
@@ -229,7 +230,7 @@ logger = logging.getLogger(__name__)
 # encoding.yaml — the replay aggregate (no keys; Req 24/61)
 # ---------------------------------------------------------------------------
 
-class LimiterSummaryRow(BaseModel):
+class LimiterSummaryRow(Model):
     """One winning-limiter row of the encoding summary table (persisted form).
 
     Purely presentational data for ``encoding.yaml`` — rebuilt from the
@@ -258,7 +259,7 @@ class LimiterSummaryRow(BaseModel):
     med_quality:      DecimalYaml
 
 
-class LimiterSummary(BaseModel):
+class LimiterSummary(Model):
     """One strategy group of the encoding summary table (persisted form)."""
 
     strategy: str
@@ -266,7 +267,7 @@ class LimiterSummary(BaseModel):
     rows:     list[LimiterSummaryRow]
 
 
-class EncodingSidecar(BaseModel):
+class EncodingSidecar(Model):
     """``encoding.yaml`` — the replay aggregate (aggregates only, no keys).
 
     ``summary`` is the winning-limiter table (presentational — target-gated;
@@ -429,10 +430,10 @@ def _write_winner_sidecar(
 
 @dataclass
 class _PairRecovery:
-    """Recovery state for one ``(chunk_id, strategy)`` pair: is its winner there?
+    """Recovery state for one ``(chunk, strategy)`` pair: is its winner there?
 
-    The pair identity lives in the owning map's key (``pairs[(chunk_id,
-    strategy_name)]``) — never repeated as fields.
+    The pair identity lives in the owning map's key
+    (``pairs[(chunk, strategy)]``) — never repeated as fields.
     """
 
     state:        ArtifactState
@@ -443,18 +444,18 @@ class _PairRecovery:
 class _PhaseRecovery:
     """Recovery result for an entire optimization or encoding phase."""
 
-    pairs:   dict[tuple[str, str], _PairRecovery] = field(default_factory=dict)
-    pending: list[tuple[str, str]]                    = field(default_factory=list)
+    pairs:   dict[tuple[VideoStreamChunk, Strategy], _PairRecovery] = field(default_factory=dict)
+    pending: list[tuple[VideoStreamChunk, Strategy]]                = field(default_factory=list)
 
 
 def _recover_pairs(
     work_dir:  Path,
-    chunk_ids: list[str],
+    chunks:    list[VideoStreamChunk],
     strategies: list[Strategy],
     *,
     require_winner_sidecar: bool,
 ) -> _PhaseRecovery:
-    """Classify all ``(chunk_id, strategy)`` pairs by WINNER presence — a
+    """Classify all ``(chunk, strategy)`` pairs by WINNER presence — a
     single directory scan per strategy.
 
     Phase recovery is winners-only and presence-only: for each strategy, it
@@ -472,8 +473,8 @@ def _recover_pairs(
 
     Args:
         work_dir:   Pipeline working directory.
-        chunk_ids:  Chunk identifiers to recover.
-        strategies: Strategies to recover (pairs keyed by display name).
+        chunks:     Chunks to recover.
+        strategies: Strategies to recover.
         require_winner_sidecar: Whether completeness requires the winner
             result sidecar — ``True`` when attempts are measured (the
             sidecar carries the judging facts), ``False`` for runs with
@@ -482,8 +483,8 @@ def _recover_pairs(
     Returns:
         ``_PhaseRecovery`` with per-pair recovery state and pending list.
     """
-    pairs:   dict[tuple[str, str], _PairRecovery] = {}
-    pending: list[tuple[str, str]]                    = []
+    pairs:   dict[tuple[VideoStreamChunk, Strategy], _PairRecovery] = {}
+    pending: list[tuple[VideoStreamChunk, Strategy]]                = []
 
     complete_count = absent_count = 0
 
@@ -502,7 +503,8 @@ def _recover_pairs(
 
         claimed: dict[str, str] = {}
         """This strategy dir's claim registry — the Req 5 collision guard."""
-        for chunk_id in chunk_ids:
+        for chunk in chunks:
+            chunk_id = chunk.safe_name()
             claim_expected_name(
                 claimed, EncodedChunk.format_winner_file_name(chunk_id),
                 f"pair {chunk_id}/{name}",
@@ -515,19 +517,19 @@ def _recover_pairs(
                 )
             )
             if complete:
-                pairs[(chunk_id, name)] = _PairRecovery(
+                pairs[(chunk, strategy)] = _PairRecovery(
                     state        = ArtifactState.COMPLETE,
                     winning_file = encoded_dir / EncodedChunk.format_winner_file_name(chunk_id),
                 )
                 complete_count += 1
             else:
-                pairs[(chunk_id, name)] = _PairRecovery(
+                pairs[(chunk, strategy)] = _PairRecovery(
                     state    = ArtifactState.PARTIAL
                     if EncodedChunk.format_winner_file_name(chunk_id) in present_names
                     else ArtifactState.ABSENT,
                 )
                 absent_count += 1
-                pending.append((chunk_id, name))
+                pending.append((chunk, strategy))
 
     logger.debug(
         "Attempts recovery: %d pair(s) total — %d COMPLETE, %d not-complete",
@@ -591,7 +593,7 @@ def _pair_rows(
     (full set).
     """
     pair_recovery = _recover_pairs(
-        work_dir, [c.safe_name() for c in chunks], strategies,
+        work_dir, chunks, strategies,
         require_winner_sidecar = require_winner_sidecar,
     )
     return _pair_rows_from(work_dir, pair_recovery, chunks, strategies)
@@ -609,29 +611,24 @@ def _pair_rows_from(
     classified once and reuse the result (``EncodingPhase`` — recovery
     classifies, execute consumes).
     """
-    chunk_ids      = [c.safe_name() for c in chunks]
-    strategy_names = [s.display_name() for s in strategies]
-    chunk_by_id    = {c.safe_name(): c for c in chunks}
-    strategy_by_name = {s.display_name(): s for s in strategies}
-
     rows: list[Artifact[EncodedChunk]] = []
-    for chunk_id in chunk_ids:
-        for name in strategy_names:
-            # Every (chunk_id, name) combination has a row — direct index.
-            pair = pair_recovery.pairs[(chunk_id, name)]
+    for chunk in chunks:
+        for strategy in strategies:
+            # Every (chunk, strategy) pair has a row — direct index.
+            pair = pair_recovery.pairs[(chunk, strategy)]
             if pair.state == ArtifactState.COMPLETE and pair.winning_file is not None:
                 rows.append(Artifact(
                     payload = _build_encoded_chunk(
-                        chunk      = chunk_by_id[chunk_id],
-                        strategy   = strategy_by_name[name],
-                        path       = pair.winning_file,
-                        frame_count= 0,     # unknown on recovery
+                        chunk       = chunk,
+                        strategy    = strategy,
+                        path        = pair.winning_file,
+                        frame_count = 0,     # unknown on recovery
                     ),
                     state   = ArtifactState.COMPLETE,
                 ))
             else:
                 rows.append(Artifact(
-                    payload = _pair_placeholder(work_dir, chunk_by_id[chunk_id], strategy_by_name[name]),
+                    payload = _pair_placeholder(work_dir, chunk, strategy),
                     state   = pair.state,
                 ))
     return rows
@@ -756,20 +753,19 @@ class _EncodingResult:
     """Result of encoding all chunks.
 
     Attributes:
-        encoded_chunks: Winners grouped by strategy display name (insertion
-                        order is completion order — consumers sort explicitly;
+        encoded_chunks: Winners grouped by their strategy (insertion order
+                        is completion order — consumers sort explicitly;
                         the payload carries its own chunk + strategy identity).
         reused_count:   Number of chunks reused from previous runs.
         encoded_count:  Number of chunks newly encoded.
-        failed_chunks:  Failed ``(chunk safe name, strategy display name)``
-                        pairs — pair-keyed: a chunk may fail under one
-                        strategy and win under another.
+        failed_chunks:  Failed ``(chunk, strategy)`` pairs — pair-keyed: a
+                        chunk may fail under one strategy and win under another.
     """
 
-    encoded_chunks: dict[str, list[EncodedChunk]] = field(default_factory=dict)
-    reused_count:   int                         = 0
-    encoded_count:  int                         = 0
-    failed_chunks:  list[tuple[str, str]]       = field(default_factory=list)
+    encoded_chunks: dict[Strategy, list[EncodedChunk]]         = field(default_factory=dict)
+    reused_count:   int                                         = 0
+    encoded_count:  int                                         = 0
+    failed_chunks:  list[tuple[VideoStreamChunk, Strategy]]    = field(default_factory=list)
 
 
 def _build_encoded_chunk(
@@ -1619,10 +1615,10 @@ async def _encode_pairs(
     result = _EncodingResult()
 
     # Seed the result with COMPLETE pairs from recovery (skip them in the job list)
-    complete_pairs: set[tuple[str, str]] = set()
+    complete_pairs: set[tuple[VideoStreamChunk, Strategy]] = set()
     for chunk in chunks:
         for strategy in strategies:
-            pair_recovery = phase_recovery.pairs[(chunk.safe_name(), strategy.display_name())]
+            pair_recovery = phase_recovery.pairs[(chunk, strategy)]
             if pair_recovery.state == ArtifactState.COMPLETE:
                 logger.debug(
                     "Skipping COMPLETE pair %s/%s (encoding result sidecar valid)",
@@ -1633,22 +1629,20 @@ async def _encode_pairs(
                     f"winning file guaranteed for COMPLETE pair "
                     f"{chunk.safe_name()}/{strategy.display_name()}"
                 )
-                result.encoded_chunks.setdefault(
-                    strategy.display_name(), [],
-                ).append(_build_encoded_chunk(
+                result.encoded_chunks.setdefault(strategy, []).append(_build_encoded_chunk(
                     chunk        = chunk,
                     strategy     = strategy,
                     path         = pair_recovery.winning_file,
                     frame_count  = 0,     # unknown on recovery
                 ))
                 result.reused_count += 1
-                complete_pairs.add((chunk.safe_name(), strategy.display_name()))
+                complete_pairs.add((chunk, strategy))
 
     pending = [
         (chunk, strategy)
         for chunk in chunks
         for strategy in strategies
-        if (chunk.safe_name(), strategy.display_name()) not in complete_pairs
+        if (chunk, strategy) not in complete_pairs
     ]
 
     async def process(pair: tuple[VideoStreamChunk, Strategy]) -> None:
@@ -1665,9 +1659,7 @@ async def _encode_pairs(
         if chunk_result.success:
             # Success implies a built winner (encode_chunk's contract).
             assert chunk_result.encoded_file is not None and chunk_result.final_quality is not None
-            result.encoded_chunks.setdefault(
-                strategy.display_name(), [],
-            ).append(_build_encoded_chunk(
+            result.encoded_chunks.setdefault(strategy, []).append(_build_encoded_chunk(
                 chunk        = chunk,
                 strategy     = strategy,
                 path         = chunk_result.encoded_file.path,
@@ -1692,7 +1684,7 @@ async def _encode_pairs(
                     ),
                 )
         else:
-            result.failed_chunks.append((chunk.safe_name(), strategy.display_name()))
+            result.failed_chunks.append((chunk, strategy))
             if advance is not None:
                 advance(0, AdvanceState.FAILED)
 
@@ -1735,9 +1727,9 @@ def _assert_one_winner_per_chunk(
     for strategy in strategies:
         expected = frozenset(
             (c.start_timestamp, c.end_timestamp) for c in chunks
-            if (c.safe_name(), strategy.display_name()) not in failed
+            if (c, strategy) not in failed
         )
-        winners = result.encoded_chunks.get(strategy.display_name(), [])
+        winners = result.encoded_chunks.get(strategy, [])
         actual = frozenset(
             (w.chunk.start_timestamp, w.chunk.end_timestamp) for w in winners
         )
@@ -1807,7 +1799,7 @@ class _LimiterTally:
 
 def _scan_winner_sidecars(
     work_dir:        Path,
-    encoded_chunks:  dict[str, list[EncodedChunk]],
+    encoded_chunks:  dict[Strategy, list[EncodedChunk]],
     strategy_order:  list[str],
     quality_targets: list[QualityTarget],
     funding:         FundingPolicy,
@@ -1826,7 +1818,7 @@ def _scan_winner_sidecars(
 
     Args:
         work_dir:        Work dir root (locates ``encoded/<strategy>/``).
-        encoded_chunks:  Winners grouped by strategy display name.
+        encoded_chunks:  Winners grouped by their strategy.
         strategy_order:  Strategy display names in pipeline order.
         quality_targets: Targets the winning attempts are judged against
                          (empty → ``summaries`` stays ``None``; frame
@@ -1941,15 +1933,13 @@ class EncodingPhaseResult(PhaseResult):
     presentation_anchor: str | None                   = None
 
     @property
-    def encoded_chunks(self) -> dict[str, list[EncodedChunk]]:
-        """Derived grouping over the winners: strategy display name -> the
+    def encoded_chunks(self) -> dict[Strategy, list[EncodedChunk]]:
+        """Derived grouping over the winners: each strategy with the
         composed payloads (path via ``stream.file.path``)."""
-        lookup: dict[str, list[EncodedChunk]] = {}
+        lookup: dict[Strategy, list[EncodedChunk]] = {}
         for row in self.winners:
             payload = row.payload
-            lookup.setdefault(
-                payload.strategy.display_name(), [],
-            ).append(payload)
+            lookup.setdefault(payload.strategy, []).append(payload)
         return lookup
 
 
@@ -2227,7 +2217,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         # attempts are unmeasured.  The classification is stashed for
         # ``_execute`` — one scan per run, not one per hook.
         self._pairs = _recover_pairs(
-            work_dir, [c.safe_name() for c in chunks], strategies,
+            work_dir, chunks, strategies,
             require_winner_sidecar = self._deps[ProbePhase].plan.measures_attempts,
         )
         rows = _pair_rows_from(work_dir, self._pairs, chunks, strategies)
@@ -2393,14 +2383,12 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         # Duration-weighted bar (Σ chunk durations × strategies): the fraction
         # and ETA track content duration; progress advances once per completed
         # pair, by that pair's duration (count-based reporting, weighted basis).
-        chunks_by_id    = {c.safe_name(): c for c in chunks}
         total_seconds   = sum(c.end_timestamp - c.start_timestamp for c in chunks) * len(strategies)
         with ProgressBar(total_seconds, title="Encoding", total_count=len(chunks) * len(strategies)) as advance:
             # Pre-advance the bar for already-complete pairs (their full duration)
-            for (chunk_id, _name), r in pairs.pairs.items():
+            for (chunk, _strategy), r in pairs.pairs.items():
                 if r.state == ArtifactState.COMPLETE:
-                    c = chunks_by_id[chunk_id]
-                    advance(c.end_timestamp - c.start_timestamp, AdvanceState.SKIPPED)
+                    advance(chunk.end_timestamp - chunk.start_timestamp, AdvanceState.SKIPPED)
 
             try:
                 enc_result = asyncio.run(
@@ -2430,7 +2418,10 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             # the outcome verdict with the counts folded into its message.
             logger.error(
                 "Failed pairs: %s",
-                ", ".join(f"{cid}/{name}" for cid, name in enc_result.failed_chunks),
+                ", ".join(
+                    f"{chunk.safe_name()}/{strategy.display_name()}"
+                    for chunk, strategy in enc_result.failed_chunks
+                ),
             )
 
         # Winners come from the fresh encode result — every complete pair,
@@ -2447,7 +2438,10 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         ]
         # The contract guard upstream guarantees consistency: the failed
         # pairs are exactly the pairs without a winner.
-        failed_pairs = [f"{cid}/{name}" for cid, name in enc_result.failed_chunks]
+        failed_pairs = [
+            f"{chunk.safe_name()}/{strategy.display_name()}"
+            for chunk, strategy in enc_result.failed_chunks
+        ]
 
         # Log phase summary
         complete_count = len(winners)
@@ -2532,11 +2526,11 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
             self._resolve_presentation_anchor(
                 optimization_result, scan, probe_result.plan,
                 winner_sizes={
-                    name: sum(
+                    strategy.display_name(): sum(
                         safe_stat_size(p.stream.stream.file.path) or 0
                         for p in payloads
                     )
-                    for name, payloads in enc_result.encoded_chunks.items()
+                    for strategy, payloads in enc_result.encoded_chunks.items()
                 },
             )
             if scan is not None

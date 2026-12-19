@@ -241,10 +241,11 @@ vocabulary.
 ### The generic artifact
 
 One wrapper — `Artifact[PayloadT]` — wraps every artifact: a typed payload
-(the stream-model entity: `File`, `VideoStream`, `AudioStream`,
+(a stream-model entity: `File`, `VideoStream`, `AudioStream`,
 `SubtitleStream`, `AttachmentStream`, `Chapters`, `ExtendedVideoStream`,
-`VideoStreamChunk`, `EncodedChunk`, `AudioOutput`, `MergedVideo`) plus its two
-recovery axes. No subclasses exist; identity lives on the payload, and
+`VideoStreamChunk`, `EncodedChunk`, `MergedVideo`; or the audio phase's
+`AudioOutput`, defined in `audio/chain.py` beside the chain it composes) plus
+its two recovery axes. No subclasses exist; identity lives on the payload, and
 file-backed locations derive from it — the wrapper has no `path` field.
 
 - **state** — presence-based completeness (see below)
@@ -328,13 +329,16 @@ The quality search is fully generic — it works with any codec's quality parame
 ### Codec quality configuration
 
 ```yaml
-# In config.yaml — example for h265-10bit
-h265-10bit:
-  default_quality: 18.0
-  quality_range: [6.0, 30.0]  # [better_end, worse_end]
-  quality_granularity: 0.5    # minimum step
-  quality_label: "CRF"        # display label (default)
+# In config.yaml — the quality keys of one codec entry; every codec lives under `codecs:`
+codecs:
+  h265-10bit:
+    default_quality: 18.0
+    quality_range: [6.0, 30.0]  # [better_end, worse_end]
+    quality_granularity: 0.5    # minimum step
+    quality_label: "CRF"        # display label (default)
 ```
+
+A key the config does not declare — a codec entry placed outside `codecs:`, a misspelled key — is an error at load instead of being ignored.
 
 The search algorithm always moves toward `quality_range[0]` to improve quality and toward `quality_range[1]` to reduce it (find efficiency). This works for both CRF-style (lower=better) and bitrate-style (higher=better) codecs.
 
@@ -561,7 +565,12 @@ The runner:
 
 ## Key Data Models
 
-All models are Pydantic.
+All models are Pydantic and derive from `Model` (`pyqenc/base_model.py`), which states what any model guarantees about the data it holds:
+
+- Validation runs on construction, on attribute assignment and on `copy.replace()` — an instance is changed only through `copy.replace()`, whose keyword names are the field names.
+- A field the model does not declare is an error, in constructor keywords and in YAML alike: a typo in a config key or in a sidecar key fails loudly instead of doing nothing.
+- A fingerprint is taken from `identity_dump_json()`: the canonical JSON without the fields marked `FingerprintExcluded`, on the model itself and on a model it holds directly. The mark sits on the field's own definition; nothing elsewhere lists field names.
+- A `Strategy`, a `VideoStreamChunk` and an `EncodedChunk` are frozen values that hash, so a phase keys its tables by the object itself: the encoding phase's pairs are `(VideoStreamChunk, Strategy)`, its winners are grouped under their `Strategy`, and merge and optimization read them the same way — never a display name or a chunk id matched back to the object.
 
 | Model | Purpose |
 |-------|---------|
@@ -573,8 +582,8 @@ All models are Pydantic.
 | `VideoStreamChunk` | An extended stream bounded by a `[start, end)` timestamp window; owns the chunk-id name family |
 | `Fingerprint` | The identity-comparison value type: `{size, token}` — token REQUIRED, authoritative; size an optional belt. Hash tokens only; canonical dumps are never persisted |
 | `EncodedChunk` | A winning attempt as a stream, composed with its chunk and strategy; owns both compose-only name families (attempt `<chunk>.q<q>.*`, winner `<chunk>.*`) — the quality value is a sidecar fact, never a payload field |
-| `Chapters` / `AudioOutput` / `MergedVideo` | Artifact payloads: the chapter edition, one (track, chain) audio output, one merged output — `MergedVideo` owns its output-name family incl. the per-strategy fixed-quality suffix |
-| `Strategy` | Encoding strategy (`display_name()`/`safe_name()`/`fingerprint` triple, codec config, resolved ffmpeg args) |
+| `Chapters` / `AudioOutput` / `MergedVideo` | Artifact payloads: the chapter edition, one (track, chain) audio output, one merged output — `MergedVideo` owns its output-name family incl. the per-strategy fixed-quality suffix; `AudioOutput` composes its `ResolvedChain` and is defined in `audio/chain.py` |
+| `Strategy` | Encoding strategy (`display_name()`/`safe_name()`/`fingerprint` triple, codec config, resolved ffmpeg args); its `fingerprint` covers what reaches the encoder — the codec's search-steering parameters and config metadata are marked `FingerprintExcluded` |
 | `QualityTarget` | Quality constraint: the metric-statistic pair (`identity`) + threshold value; `display_name()` is the typed form (`vmaf-min:~94.9`) |
 | `MetricStatKey` | The metric × statistic identity: `display_name()` is the one name (`vmaf-min`), composed from the metric's and statistic's display names; `parse` is its tolerant inverse for external input (owned by `pyqenc/quality_metrics.py`) |
 | `MeasuredMetrics` / `TargetedMetrics` | The map roles: the full measured set and its narrowed subset; narrowing goes through `narrowed_to` / the plan's `targeted()` front |

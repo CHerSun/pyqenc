@@ -182,6 +182,14 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
+**Status note (2026-12-12, after the strict model base):** a field name is no longer a string literal where a model is overridden — the `model_copy(update={...})` sites use `copy.replace()`, whose keyword names the type checker verifies — and every model now validates on construction, on assignment and on replace, and rejects an unknown field (rule in `code-style.md`). No site of this family is left open: the fingerprint exclusion set, the ffprobe mapping, the CLI handlers and the config-name rules no longer name another class's fields as strings.
+
+**Status note (2026-12-15, after the audio-chain identity):** an audio output carries the chain that produces it — `AudioOutput.chain` holds the `ResolvedChain`, and the output's name is composed from the stream and that chain; no site passes a chain's name and an extension separately to be matched up, and the audio phase resolves its chains once (for recovery) instead of again for execution. `AudioOutput` is defined in `pyqenc/audio/chain.py`: the chain module already imports `stream_model`, so the reverse import would be circular.
+
+**Status note (2026-12-18, step 1 of the strategy/chunk identity):** a `Strategy` and a `VideoStreamChunk` can be hashed — `CropParams` and `CodecConfig` are frozen, and the four list fields are tuples (`Strategy.profile_args`; `CodecConfig.presets`, `pre_input_args`, `encoder_args`). Config and YAML still hand over lists, and the dumped identity of every bundled strategy is unchanged. The tables keyed by a display name or a chunk id (the rest of this group) follow one phase at a time.
+
+**Status note (2026-12-18, step 2 of the strategy/chunk identity):** the encoding phase keys its pairs and its winners by the objects — the pair ledger by `(VideoStreamChunk, Strategy)`, the winners under their `Strategy` — and merge and optimization read them the same way; the maps that turned a chunk or a strategy into a name and back are gone, and log lines still print the names. Still keyed by name, for the next step: the winner scan's per-strategy tables and the presentation anchor, `quality_labels`, and merge's pending reasons.
+
 Every non-uniformity found in that sweep comes from a consumer holding a string or a file name instead of the object — the naming sweep and this sweep are one sweep:
 
 - Strategy names carried as strings instead of the `Strategy` object: `StrategyRow.strategy` (`summary_tables.py`), `ComparisonTable.anchor` and `.marks`, `LimiterSummary.strategy` and `quality_labels` (`encoding.py`), `_scan_winner_sidecars`'s `strategy_order` / `frames` / `tallies` keyed by display name, the `strategy: str` records in `app_metrics.py` and `models.py`.
@@ -1215,20 +1223,6 @@ Consideration 2026-12-06, from the review of the quality-search branch (see 181)
 
 ---
 
-## 183. A misplaced config block is silently ignored; the architecture example shows a codec block un-nested
-
-Found 2026-12-06 while reproducing 181.
-
-**Reproduce:** a user-layer `pyqenc.yaml` holding a codec block at the top level (`h265-10bit:` with its fields) loads without a message and changes nothing. Codecs live under `codecs:`.
-
-**Cause:** the config models do not forbid unknown keys (pydantic's default is to ignore them).
-
-**Related:** the "Codec quality configuration" example in `docs/architecture.md` shows exactly that shape — `# In config.yaml — example for h265-10bit`, then the codec block at the top level. Its values were updated on the quality-search branch; its nesting was not.
-
-**Open:** reject unknown keys (`extra="forbid"`), warn on them, or only fix the example.
-
----
-
 ## 184. Quality search vocabulary is not in the glossary — needs a ruling
 
 2026-12-06: the quality-search spec defines *same-side step*, *3-point step*, *opening step* and *decision mode* in its own glossary and uses them in `docs/architecture.md` and in the docstrings of `pyqenc/quality.py`; `docs/glossary.md` gained only *bracket*, *crossing* and *back-step*. The vocabulary gate of `code-style.md` needs an explicit yes for a new term that appears in more than one place.
@@ -1350,6 +1344,27 @@ What the decoupling still has to answer: the search reads only the score's sign 
 
 See also 199.
 
+Looks like soft-scoring and funding causes significant search overhead, like:
+
+```
+2026-12-17 02:46 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #1: ✘ miss with CRF 18.0 (vmaf-min=86.3✘ vmaf-p10=91.1  ssim-min=97.4  ssim-p10=97.5  ssim-median=97.8  psnr-min=45.5  psnr-p10=45.6  psnr-median=46.2  vif-min=88.2  vif-p10=88.7  vif-median=89.9)
+2026-12-17 02:49 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #2: ✘ miss with CRF 10.0 (vmaf-min=90.1✘ vmaf-p10=94.9  ssim-min=98.9  ssim-p10=98.9  ssim-median=99.1  psnr-min=49.4  psnr-p10=49.6  psnr-median=50.3  vif-min=94.8  vif-p10=95.0  vif-median=95.6)
+2026-12-17 02:53 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #3: ✔ pass with CRF  4.5 (vmaf-min=92.9• vmaf-p10=96.5  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.7  psnr-p10=53.8  psnr-median=54.5  vif-min=97.8  vif-p10=97.9  vif-median=98.2) NEW BEST
+2026-12-17 02:57 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #4: ✔ pass with CRF  5.0 (vmaf-min=92.9• vmaf-p10=96.4  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.2  psnr-p10=53.3  psnr-median=54.1  vif-min=97.5  vif-p10=97.6  vif-median=98.1) NEW BEST
+2026-12-17 03:00 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #5: ✔ pass with CRF  5.5 (vmaf-min=92.9• vmaf-p10=96.3  ssim-min=99.4  ssim-p10=99.5  ssim-median=99.5  psnr-min=52.8  psnr-p10=52.9  psnr-median=53.8  vif-min=97.3  vif-p10=97.4  vif-median=97.8) NEW BEST
+2026-12-17 03:04 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #6: ✔ pass with CRF  6.0 (vmaf-min=92.9• vmaf-p10=96.2  ssim-min=99.4  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.3  psnr-p10=52.5  psnr-median=53.3  vif-min=97.0  vif-p10=97.2  vif-median=97.6) NEW BEST
+2026-12-17 03:07 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #7: ✔ pass with CRF  6.5 (vmaf-min=92.9• vmaf-p10=96.1  ssim-min=99.3  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.0  psnr-p10=52.1  psnr-median=53.0  vif-min=96.8  vif-p10=96.9  vif-median=97.4) NEW BEST
+2026-12-17 03:11 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #8: ✔ pass with CRF  7.0 (vmaf-min=93.0• vmaf-p10=95.9  ssim-min=99.3  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.5  psnr-p10=51.7  psnr-median=52.5  vif-min=96.5  vif-p10=96.7  vif-median=97.2) NEW BEST
+2026-12-17 03:14 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #9: ≈ funded with CRF  7.5 (vmaf-min=91.9✘ vmaf-p10=95.8  ssim-min=99.2  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.2  psnr-p10=51.4  psnr-median=52.2  vif-min=96.3  vif-p10=96.4  vif-median=96.9) NEW BEST
+2026-12-17 03:14 [WARNING] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 reached 10 attempts without meeting targets — continuing search
+2026-12-17 03:18 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #10: ≈ funded with CRF  8.0 (vmaf-min=91.9✘ vmaf-p10=95.6  ssim-min=99.2  ssim-p10=99.2  ssim-median=99.3  psnr-min=50.8  psnr-p10=51.0  psnr-median=51.7  vif-min=96.0  vif-p10=96.2  vif-median=96.7) NEW BEST
+2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #11: ✘ miss with CRF  8.5 (vmaf-min=90.7✘ vmaf-p10=95.4  ssim-min=99.1  ssim-p10=99.1  ssim-median=99.3  psnr-min=50.5  psnr-p10=50.7  psnr-median=51.4  vif-min=95.7  vif-p10=95.9  vif-median=96.4)
+2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 funded ≈ with CRF  8.0 after 11 attempts — limited by vmaf-min
+```
+
+Either decouple, or adjust soft scoring for proper search, like adding possible funding on top of actual soft scores.
+
+
 ---
 
 ## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
@@ -1362,7 +1377,46 @@ See also 198.
 
 ---
 
-## Last known = 199
+## 201. Selector formatting
+
+Selectors are currently printed as dumb text:
+
+```log
+2026-12-13 21:01 [INFO] Selector:
+2026-12-13 21:01 [INFO]   for=lang=ru  exclude=comment|коммент  prefer: dub|дубляж
+2026-12-13 21:01 [INFO]   for=lang=en  exclude=comment  prefer: ch=7.1, ch=5.1
+2026-12-13 21:01 [INFO]   for=lang=fr  exclude=comment  prefer: ch=7.1, ch=5.1
+2026-12-13 21:01 [INFO]   for=lang=j[pa]  exclude=comment  prefer: ch=7.1, ch=5.1
+```
+
+Instead should be formatted as a simple table with columns found, like "for", "exclude", "prefer" here. Maybe "prefer" being multiline.
+
+---
+
+## 202. Plot rework
+
+Current plot looks dated & has accumulated garbage:
+
+- Boxes - were needed before standalone per-metric subplots. But they still carry stddev. move stddev to per-metric subplots? I want to remove data duplication. But maybe better highlight min med and max on subplots.
+- Boxes - the box with frames number should be kept in some lighter form. There's also a bug with total frames there, that creeped in in some of updates. The field is for total frames in the measured video (chunk, merged or whatever), not some strange accumulation. And measured is to show number of actually measured frames. The discrepancy for sample rate.
+- White padding eats up too much free space. Need to reduce them.
+- metrics ordering (at least for subplots) - should be vmaf, vif, ssim, psnr
+- subplots - values text creeps over the plot. Either need a bit of padding, or increase plot max value (but without next tick; i.e. if tick is every 10 and our metric-max is 100, then we could probably use 109 there).
+- plots are meant to be read precisely. Currently there are no ticks on axis. And the grid is barely visible. We need styling redo to be more readable (precisely readable), but not too heavy
+- Double vertical axis. The left one is generally accepted as the primary, so it must hold main meaning. The right one - less meaning. So we should change the left one to be with no unit (vmaf, vif, ssim) and the right one to be dB (PSNR). This will also be in line with subplots.
+- Horizontal axis values printed - there are too many with DejaVu Sans font. Probably need 15 max, or even 12-13 max. Values should also become a bit lighter, if possible (color or font weight/size).
+
+In general, I want to redo & restyle the plot, it needs more love. Quality plot (CRF) should follow in principle. With one of targets being to better utilize free space for data, remove duplication, make it more appealing to human.
+
+---
+
+## 203. (FAST) Extraction phase has no "starting..." messages for items and no progress bar.
+
+Yet again.
+
+---
+
+## Last known = 203
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.

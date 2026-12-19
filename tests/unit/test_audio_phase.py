@@ -32,7 +32,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from pyqenc.app_config import AudioConfig, ChainSpec, SelectEntry
-from pyqenc.audio.chain import ResolvedChain, chain_output_path
+from pyqenc.audio.chain import FLAC_DEFAULT, ResolvedChain, chain_output_path
 from pyqenc.audio.filters import (
     DynAudNormInstance,
     EncodeInstance,
@@ -58,9 +58,14 @@ _STUB_SOURCE_FP = SizedFingerprint(token="0" * 32, size=64)
 _AUDIO_YAML = "audio.yaml"
 
 
-def _chain_out(tmp_path: Path, track: AudioStream, chain: str, ext: str = "flac") -> Path:
-    """Expected chain-output path for *track* — the phase's deterministic name."""
-    return chain_output_path(track, chain, ext, LongPath(tmp_path) / AUDIO_OUTPUT_DIR)
+def _chain_out(tmp_path: Path, track: AudioStream, chain_name: str) -> Path:
+    """Expected chain-output path for *track* — the phase's deterministic name.
+
+    The chains these tests name by hand declare no ``encode`` filter, so
+    their output format is the FLAC default.
+    """
+    chain = ResolvedChain(name=chain_name, filters=[], encode=FLAC_DEFAULT)
+    return chain_output_path(track, chain, LongPath(tmp_path) / AUDIO_OUTPUT_DIR)
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +167,7 @@ def _fake_execute_chain_factory(record: list[tuple[str, str]]):
         output_dir: Path,
         **_kw,
     ) -> Path:
-        out = chain_output_path(stream, resolved.name, resolved.encode.extension, output_dir)
+        out = chain_output_path(stream, resolved, output_dir)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"\x00")
         record.append((resolved.name, stream.file.path.stem))
@@ -192,6 +197,26 @@ class TestProduceAndReuse:
         # Bug guarded: each track's output carries its OWN stream name —
         # identical names across tracks silently overwrite each other.
         assert _chain_out(tmp_path, tracks[0], "normal") != _chain_out(tmp_path, tracks[1], "normal")
+
+    def test_each_row_carries_the_chain_it_is_named_and_run_with(self, tmp_path: Path) -> None:
+        """The row holds the chain object itself: the name the row was
+        classified under and the chain the executor runs are one value, not
+        a name looked up twice."""
+        config = _audio_config([ChainSpec(name="normal", filters=["peaknorm"])])
+        tracks = [_track(tmp_path, "t1", track_id=1)]
+        phase = _make_phase(tmp_path, config, tracks)
+        record: list[tuple[str, str]] = []
+        with patch("pyqenc.phases.audio.execute_chain", _fake_execute_chain_factory(record)):
+            result = phase.run()
+
+        assert result.outcome == PhaseOutcome.COMPLETED
+        (row,) = result.outputs
+        assert row.payload.chain.name == "normal"
+        assert len(row.payload.chain.filters) == 1
+        assert isinstance(row.payload.chain.filters[0], PeakNormInstance)
+        assert row.payload.output_path == chain_output_path(
+            row.payload.stream, row.payload.chain, LongPath(tmp_path) / AUDIO_OUTPUT_DIR,
+        )
 
     def test_unchanged_chain_is_reused_not_reprocessed(self, tmp_path: Path) -> None:
         """Bug: an unchanged chain with its output present must NOT be re-run."""
@@ -425,9 +450,7 @@ class TestPassthrough:
         ) -> Path:
             if stream.file.path.stem == "t_rus":
                 raise ChainExecutionError("simulated chain failure")
-            out = chain_output_path(
-                stream, resolved.name, resolved.encode.extension, output_dir,
-            )
+            out = chain_output_path(stream, resolved, output_dir)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(b"\x00")
             return out

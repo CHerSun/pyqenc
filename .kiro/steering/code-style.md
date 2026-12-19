@@ -17,8 +17,15 @@ Rules for writing code: language, typing, docstrings, naming, constants, logging
 - Use vertical alignment between arguments/parameters where it improves readability.
 - Follow DRY. If code is repeated 2-3+ times — make it reusable.
 - `getattr`/`setattr` usage needs explicit human approval per case. Prohibited in general. Explicit typing is a requirement. The only directly acceptable dynamic access is a genuinely dynamic container (`dict`). Exception: probing an `argparse.Namespace` while assembling optional CLI overrides.
+- A call's arguments are keywords the type checker sees: never a hand-built dict of parameter names splatted into the call, never a `Callable[..., T]` where the real signature is known.
 - Clean, self-explanatory code is preferable over patterns-for-patterns'-sake.
 - Disowned functions are strongly discouraged. We use OOP approach. Mechanics should be owned by the related class, not written as standalone functions operating on external state. Example when disowned functions could be ok - to reach uniform logging between different phases. Disowned functions could be ok if used across modules (helpers / tools).
+
+## Models
+
+- Every model derives from `pyqenc.base_model.Model`, never from pydantic's `BaseModel` directly. The base is the one place that makes a model validated on construction, on assignment and on `copy.replace()`, and makes an unknown field an error.
+- An instance is changed only through `copy.replace()` (`from copy import replace`). `model_copy(update=...)` is prohibited: it stores values without validating and names the fields with string literals the type checker cannot verify.
+- A field that must not change a model's identity is marked where it is declared: `Annotated[<type>, FingerprintExcluded]`. A fingerprint is `fingerprinter.of_text(model.identity_dump_json())` — never a list of field paths kept elsewhere.
 
 ## Naming (two-name doctrine)
 

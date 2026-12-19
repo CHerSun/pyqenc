@@ -5,7 +5,7 @@ runnable filter classes (:mod:`pyqenc.audio.filters`) and drives them through
 their passes as a single combined ffmpeg ``-af`` invocation, split only where a
 filter genuinely needs a measurement pass.
 
-Two concerns live here:
+Three concerns live here:
 
 - **Resolution** — :func:`resolve_chain` inlines every referenced filter's
   params into a :class:`ResolvedChain` (used for both execution and the sidecar)
@@ -21,6 +21,13 @@ Two concerns live here:
   It contains **zero** filter-type-specific logic. A filter finishes
   the instant it returns ``needs_pass=False``; at that moment its fragment is
   frozen and ``last_output`` is cleared so it can never leak to the next filter.
+
+- **The output** — :class:`AudioOutput`, the audio phase's payload for one
+  (track, chain) job: the source stream composed with the chain that produced
+  it. It is defined here rather than in :mod:`pyqenc.stream_model` beside the
+  other artifact payloads, because this module imports from there (for
+  :class:`~pyqenc.stream_model.AudioStream`) and the reverse import would be
+  circular. :func:`chain_output_path` names it on disk.
 
 The ffmpeg run callable is **injectable** (``runner`` parameter, defaulting to
 :func:`~pyqenc.utils.ffmpeg_runner.run_ffmpeg_async`) so tests drive the loop
@@ -38,7 +45,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from pyqenc.app_config import ChainSpec
 from pyqenc.audio.filters import (
@@ -47,6 +54,7 @@ from pyqenc.audio.filters import (
     FilterInstance,
 )
 from pyqenc.audio.layout import ChannelLayout
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     AF_CHAIN_SEPARATOR,
     CHAIN_FILENAME_SUFFIX,
@@ -60,12 +68,13 @@ from pyqenc.constants import (
     OUTPUT_FORMAT_MUXERS,
 )
 from pyqenc.models import Fingerprint, fingerprinter
-from pyqenc.stream_model import AudioStream
+from pyqenc.stream_model import AudioStream, LongPathYaml
 from pyqenc.utils.ffmpeg_runner import (
     FFmpegRequest,
     FFmpegRunResult,
     run_ffmpeg_async,
 )
+from pyqenc.utils.naming import sanitize_filesystem_text
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +111,7 @@ each invocation's :class:`FFmpegRequest` and returns a canned
 # Resolved chain
 # ---------------------------------------------------------------------------
 
-class ResolvedChain(BaseModel):
+class ResolvedChain(Model):
     """A chain with every referenced filter's params inlined and encode resolved.
 
     Used both to execute the chain and as the sidecar record whose identity
@@ -276,10 +285,40 @@ def estimate_output_bytes(resolved: ResolvedChain, stream: AudioStream) -> int:
 # Output naming
 # ---------------------------------------------------------------------------
 
+class AudioOutput(Model):
+    """One processed (track, chain) output — the audio phase's payload.
+
+    Composes the source audio stream with the chain that produces it; the
+    resolved output facts are reachable through the composition (layout via
+    ``stream.info.layout``, codec and extension via ``chain.encode``). Its
+    name has two spellings, both derived here: :meth:`display_name` for logs
+    and tables, and :func:`chain_output_path` for the disk.
+
+    Attributes:
+        stream:      The source audio stream the output is produced from.
+        chain:       The chain that produces the output.
+        output_path: The output's materialized location (the chain-output
+                     name at the audio dir — a pure function of identity).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    stream:      AudioStream
+    chain:       ResolvedChain
+    output_path: LongPathYaml
+
+    def display_name(self) -> str:
+        """Display name — the stream's display name plus the chain token."""
+        return f"{self.stream.display_name()}{CHAIN_FILENAME_SUFFIX}{self.chain.name}"
+
+    def safe_name(self) -> str:
+        """Filesystem-safe name — the sanitized display form (no extension)."""
+        return sanitize_filesystem_text(self.display_name())
+
+
 def chain_output_path(
-    stream:     AudioStream,
-    chain_name: str,
-    extension:  str,
+    stream:    AudioStream,
+    chain:     ResolvedChain,
     output_dir: Path,
 ) -> Path:
     """Build the output path for a (track, chain) job.
@@ -287,25 +326,26 @@ def chain_output_path(
     The name is ``<stream safe name> chain=<chain-name>.<ext>`` — the
     stream's display name made filesystem-safe, carrying the full per-track
     identity (track id, codec, lang, title,
-    channels) so outputs never collide across tracks. The output **directory**
-    is supplied by the caller (the phase owns its dedicated audio dir) rather
-    than derived from the source's parent, so chain outputs never land next
-    to the source tracks (Phase Contract: each phase owns its own folder).
+    channels) so outputs never collide across tracks — closed by the chain's
+    configured name and the extension of its effective ``encode``. The
+    output **directory** is supplied by the caller (the phase owns its
+    dedicated audio dir) rather than derived from the source's parent, so
+    chain outputs never land next to the source tracks (Phase Contract:
+    each phase owns its own folder).
     Composition-only: the parsing half of the former inverse pair was
     deleted with its last consumer — recovery classifies by composed
     expected names, never by parsing found ones (Req 8 amended 2026-10-10).
 
     Args:
-        stream:     The source audio stream (its safe name names the output).
-        chain_name: The chain's configured name.
-        extension:  The output extension without the dot (from the effective
-                    encode, or ``flac``).
+        stream:    The source audio stream (its safe name names the output).
+        chain:     The chain the output is produced by — its ``name`` and
+                   its effective ``encode`` (the extension) complete the name.
         output_dir: The dedicated directory chain outputs are written to.
 
     Returns:
         The final output path (a :class:`LongPath`).
     """
-    name = f"{stream.safe_name()}{CHAIN_FILENAME_SUFFIX}{chain_name}.{extension}"
+    name = f"{stream.safe_name()}{CHAIN_FILENAME_SUFFIX}{chain.name}.{chain.encode.extension}"
     return output_dir / name
 
 
@@ -446,7 +486,7 @@ async def execute_chain(
         trial = af_parts + ([step.af] if step.af else [])   # drop empty fragments
 
         if step.needs_pass:
-            last_output = await _run_measurement(runner, stream, trial, resolved.name)
+            last_output = await _run_measurement(runner, stream, trial, resolved)
         else:
             last_output = None                              # filter finished — never leak onward
             af_parts    = trial                             # freeze fragment
@@ -463,7 +503,7 @@ async def execute_chain(
         af_parts.append(restore)
 
     af      = AF_CHAIN_SEPARATOR.join(af_parts)
-    output  = chain_output_path(stream, resolved.name, output_format.extension, output_dir)
+    output  = chain_output_path(stream, resolved, output_dir)
     # The request carries the target container's muxer for the `.tmp` output
     # (flac -> flac, m4a -> ipod); an unmapped extension falls back to the
     # runner's Matroska default.
@@ -480,18 +520,19 @@ async def execute_chain(
 
 
 async def _run_measurement(
-    runner:     FFmpegRunner,
-    stream:     AudioStream,
-    trial:      list[str],
-    chain_name: str,
+    runner:   FFmpegRunner,
+    stream:   AudioStream,
+    trial:    list[str],
+    resolved: ResolvedChain,
 ) -> FFmpegRunResult:
     """Run one measurement pass with the joined ``trial`` filters (writes no file).
 
     Args:
-        runner:     The injectable ffmpeg run callable.
-        stream:     The source audio stream.
-        trial:      The invariant fragments plus the measuring filter's ``af``.
-        chain_name: The chain name (for context in the error message).
+        runner:   The injectable ffmpeg run callable.
+        stream:   The source audio stream.
+        trial:    The invariant fragments plus the measuring filter's ``af``.
+        resolved: The chain being executed (its name gives context to the
+                  error message).
 
     Returns:
         The measurement result; the owning filter scrapes its value from
@@ -502,11 +543,11 @@ async def _run_measurement(
     """
     af      = AF_CHAIN_SEPARATOR.join(trial)
     request = _build_measurement_request(stream, af)
-    logger.debug("[%s] measure (-af %r)", chain_name, af)
+    logger.debug("[%s] measure (-af %r)", resolved.name, af)
     result  = await runner(request)
     if not result.success:
         raise ChainExecutionError(
-            f"chain {chain_name!r} measurement pass failed for {stream.file.path.name!r} "
+            f"chain {resolved.name!r} measurement pass failed for {stream.file.path.name!r} "
             f"(ffmpeg exit code {result.returncode})"
         )
     return result

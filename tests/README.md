@@ -14,8 +14,10 @@ tests/
 │   └── scenedetect_fakes.py    # Stands-in for PySceneDetect at the chunking decode boundary
 ├── unit/              # Unit tests for core components
 │   ├── test_models.py          # Data model tests
+│   ├── test_base_model.py      # The model base: validation on construction, assignment and replace; unknown fields rejected
 │   ├── test_config.py          # Configuration management tests
 │   ├── test_progress.py        # Progress tracking tests
+│   ├── test_visualization.py   # Plot font: the bundled font is selected; titles with a file stem and Cyrillic need no missing glyph
 │   └── test_quality.py         # Quality evaluation tests
 ├── integration/       # Integration tests for phase interactions
 │   ├── test_extraction_chunking.py  # Extraction → chunking flow

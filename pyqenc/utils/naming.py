@@ -5,11 +5,12 @@ symbols and never touch the filesystem. **Filesystem names** are constrained,
 and this module holds the single shared pair of primitives every naming family
 builds on:
 
-- config-sourced names (profiles, presets, chains) are **checked** — unsafe
-  characters are a configuration error rejected at load, naming the offender;
-- media-sourced free text (stream titles above all) is **sanitized** —
-  replacement, never rejection, so a stream with an arbitrary title is always
-  consumable.
+- config-sourced names the user chooses (profiles, chains) are **checked** —
+  unsafe characters are a configuration error rejected at load, naming the
+  offender;
+- media-sourced free text (stream titles above all) and names that come
+  from outside the config (encoder presets) are **sanitized** — replacement,
+  never rejection, so such a name is always consumable.
 """
 # CHerSun 2026
 
@@ -27,8 +28,8 @@ def is_filesystem_safe_name(name: str) -> bool:
     """Return ``True`` when ``name`` carries no filesystem-unsafe characters.
 
     Used at config load for names that are embedded verbatim in filesystem
-    paths (profiles, presets, chains): an unsafe name is rejected there, so no
-    sanitization ever executes in a naming path.
+    paths (profiles, chains): an unsafe name is rejected there, so no
+    sanitization executes for them in a naming path.
 
     Args:
         name: The candidate name.

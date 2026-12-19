@@ -7,6 +7,8 @@ casts at use sites), unique-slice dumps (no composed references leak),
 filesystem-name primitives.
 """
 
+import copy
+from collections.abc import Sequence
 from decimal import Decimal
 from fractions import Fraction
 
@@ -577,7 +579,8 @@ class TestStrategyTwoNames:
 # Artifact payload entities (spec 2026-09-28 artifact-model, Req 2)
 # ---------------------------------------------------------------------------
 
-def _strategy() -> Strategy:
+def _strategy(profile_args: Sequence[str] = ()) -> Strategy:
+    """A strategy of the ``h265-aq`` profile at preset ``slow``, with the given profile arguments."""
     return Strategy(
         preset="slow", profile="h265-aq",
         codec=CodecConfig(
@@ -586,22 +589,106 @@ def _strategy() -> Strategy:
             quality_label="CRF", quality_granularity=Decimal("0.5"),
             quality_range=(Decimal(0), Decimal(51)), presets=["slow"],
         ),
-        profile_args=[],
+            profile_args=list(profile_args),
+        )
+
+
+_NO_CROP = CropParams()
+"""A crop that crops nothing — a value, shared by every chunk built without one."""
+
+
+def _chunk(*, crop: CropParams = _NO_CROP, start: float = 0.0, end: float = 1.043) -> VideoStreamChunk:
+    """A chunk of the test video over the given window, carrying the given crop."""
+    return VideoStreamChunk(
+        stream=ExtendedVideoStream(stream=_video_stream(), frame_count=142_932, crop=crop),
+        start_timestamp=start,
+        end_timestamp=end,
+        frame_count=25,
     )
 
 
-def _audio_stream() -> AudioStream:
-    return AudioStream(
-        file = _file(),
-        info = AudioStreamInfo(
-            track_id        = 2,
-            codec_name      = "flac",
-            language        = "eng",
-            start_timestamp = 0.0,
-            duration_seconds = 5964.48,
-            layout          = ChannelLayout.parse("5.1(side)"),
+class TestIdentitiesAreHashable:
+    """A strategy and a chunk are values: equal ones are one table key."""
+
+    def test_happy_path_equal_identities_are_one_key(self) -> None:
+        """Bug guarded: ``hash()`` of a strategy or of a chunk raised
+        ``TypeError`` — a codec and a crop were not frozen, and a codec and a
+        strategy carried list fields — so the phases keyed their tables by
+        display names and chunk ids and matched the objects back. Equal
+        values are one key; different values are two."""
+        table = {_strategy(): "strategy", _chunk(): "chunk"}
+
+        assert table[_strategy()] == "strategy"
+        assert table[_chunk()] == "chunk"
+        assert len({_strategy(), _strategy(), _chunk(), _chunk()}) == 2
+        assert len({_chunk(), _chunk(end=2.0)}) == 2
+
+    def test_happy_path_a_chunk_as_the_pipeline_builds_it_is_a_key(self) -> None:
+        """A chunk as the pipeline builds it is a table key: stream info from
+        ffprobe with every fact set, plus the path extraction materializes.
+        The encoding phase keys its pairs by chunks, so a list or a dict
+        field appearing on a stream info would break it for every chunk."""
+        info = VideoStreamInfo.from_ffprobe({
+            "index": 0, "codec_name": "hevc", "width": 1920, "height": 1080, "pix_fmt": "yuv420p10le",
+            "r_frame_rate": "24000/1001", "sample_aspect_ratio": "1:1",
+            "start_time": "0.0", "duration": "5964.48",
+            "tags": {"language": "eng", "title": "Feature"},
+        })
+        extended = ExtendedVideoStream(
+            stream=VideoStream(
+                file=_file(),
+                info=copy.replace(info, extracted_path=LongPath("video.mkv")),
+            ),
+            frame_count=142_932,
+            crop=CropParams(top=140, bottom=140),
+        )
+        chunk = VideoStreamChunk(stream=extended, start_timestamp=12.5, end_timestamp=20.25, frame_count=187)
+
+        assert {chunk: "found"}[chunk] == "found"
+        assert hash(chunk) == hash(copy.replace(chunk, frame_count=187))
+
+    @given(
+        profile_args=st.lists(st.text(max_size=8), max_size=4),
+        crop=st.tuples(
+            st.integers(min_value=0, max_value=4000), st.integers(min_value=0, max_value=4000),
+            st.integers(min_value=0, max_value=4000), st.integers(min_value=0, max_value=4000),
+        ),
+        window=st.tuples(
+            st.floats(min_value=0.0, max_value=3600.0, width=32),
+            st.floats(min_value=0.0, max_value=3600.0, width=32),
         ),
     )
+    def test_properties_equal_values_are_one_key_whatever_they_carry(
+        self,
+        profile_args: list[str],
+        crop: tuple[int, int, int, int],
+        window: tuple[float, float],
+    ) -> None:
+        """For any profile arguments (handed over as a list, the config's
+        form), any crop and any window: two strategies built from the same
+        values are one key, and so are two chunks."""
+        as_list = _strategy(profile_args)
+        as_tuple = _strategy(tuple(profile_args))
+        borders = CropParams(top=crop[0], bottom=crop[1], left=crop[2], right=crop[3])
+        chunk = _chunk(crop=borders, start=window[0], end=window[1])
+
+        assert as_list == as_tuple
+        assert as_list in {as_tuple}
+        assert chunk in {_chunk(crop=borders, start=window[0], end=window[1])}
+
+    def test_error_handling_a_frozen_field_refuses_assignment(self) -> None:
+        """The codec and the crop are frozen values — the condition of the
+        hash above. Assigning to a field is refused; a changed value is built
+        with ``copy.replace()``."""
+        codec = _strategy().codec
+        crop = _chunk().stream.crop
+
+        with pytest.raises(ValidationError):
+            codec.default_quality = Decimal(18)  # ty: ignore[invalid-assignment] — refusal is the test's subject
+        with pytest.raises(ValidationError):
+            crop.top = 8  # ty: ignore[invalid-assignment] — refusal is the test's subject
+
+        assert copy.replace(crop, top=8).top == 8
 
 
 class TestChaptersPayload:
@@ -619,34 +706,6 @@ class TestChaptersPayload:
         from pyqenc.stream_model import Chapters
 
         assert not hasattr(Chapters(file=_file()), "display_name")
-
-
-class TestAudioOutputPayload:
-    def test_composition_round_trip(self) -> None:
-        """Bug guarded: the (stream, chain) output is an eager frozen model
-        whose dump re-validates (the payload-family serialization contract)."""
-        from pyqenc.stream_model import AudioOutput
-
-        out = AudioOutput(
-            stream=_audio_stream(), chain_name="nightlong",
-            output_path=LongPath("D:/w/audio/#2 (audio-flac) lang=eng chain=nightlong.flac"),
-        )
-        assert AudioOutput.model_validate(out.model_dump(exclude_none=True)) == out
-
-    def test_safe_name_matches_the_chain_output_site(self) -> None:
-        """Bug guarded: AudioOutput's safe name drifting from the chain-output
-        materialization site (stream safe name + ``chain=<name>``) — recovery
-        would classify existing outputs as absent forever."""
-        from pyqenc.audio.chain import chain_output_path
-        from pyqenc.constants import CHAIN_FILENAME_SUFFIX
-        from pyqenc.stream_model import AudioOutput
-
-        stream = _audio_stream()
-        out = AudioOutput(stream=stream, chain_name="night", output_path=LongPath("D:/w/x.flac"))
-        assert out.display_name() == f"{stream.display_name()}{CHAIN_FILENAME_SUFFIX}night"
-        assert out.safe_name() == f"{stream.safe_name()}{CHAIN_FILENAME_SUFFIX}night"
-        site = chain_output_path(stream, "night", "flac", LongPath("D:/w/audio"))
-        assert site.stem == out.safe_name(), "materialization site must derive the same stem"
 
 
 class TestMergedVideoPayload:

@@ -24,15 +24,15 @@ import re
 import shutil
 import subprocess
 from collections.abc import Collection
+from copy import replace
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, ClassVar, TypeIs, assert_never
 
-from pydantic import BaseModel
-
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     CHAPTERS_FILENAME,
     EXTRACTED_DIR,
@@ -79,7 +79,7 @@ from pyqenc.utils.yaml_utils import load_model, save_model
 # extraction.yaml — the stream inventory sidecar (re-homed, Req 21)
 # ---------------------------------------------------------------------------
 
-class StreamsInventory(BaseModel):
+class StreamsInventory(Model):
     """The per-type stream inventory of :class:`ExtractionSidecar`.
 
     Each entry is the stream's own info slice — the composed :class:`File` is
@@ -98,7 +98,7 @@ class StreamsInventory(BaseModel):
     attachments: list[AttachmentStreamInfo] = []
 
 
-class ExtractionSidecar(BaseModel):
+class ExtractionSidecar(Model):
     """The ``extraction.yaml`` slice: stream inventory, chapters presence,
     source identity.
 
@@ -772,15 +772,11 @@ class ExtractionPhase(Phase[ExtractionPhaseResult]):
         """
         extracted_dir = work_dir / EXTRACTED_DIR
         self._subtitles = [
-            s.model_copy(update={"info": s.info.model_copy(update={
-                "extracted_path": extracted_dir / f"{s.safe_name()}.{s.file_extension}",
-            })})
+            replace(s, info=replace(s.info, extracted_path=extracted_dir / f"{s.safe_name()}.{s.file_extension}"))
             for s in self._subtitles
         ]
         self._attachments = [
-            s.model_copy(update={"info": s.info.model_copy(update={
-                "extracted_path": extracted_dir / s.safe_name(),
-            })})
+            replace(s, info=replace(s.info, extracted_path=extracted_dir / s.safe_name()))
             for s in self._attachments
         ]
         if self._materialize:
@@ -788,15 +784,14 @@ class ExtractionPhase(Phase[ExtractionPhaseResult]):
             # keeps the stream's timestamps, and needs no codec knowledge to
             # name the file — video lands as .mkv, audio as .mka.
             self._audio = [
-                s.model_copy(update={"info": s.info.model_copy(update={
-                    "extracted_path": extracted_dir / f"{s.safe_name()}.mka",
-                })})
+                replace(s, info=replace(s.info, extracted_path=extracted_dir / f"{s.safe_name()}.mka"))
                 for s in self._audio
             ]
             if self._video is not None:
-                self._video = self._video.model_copy(update={"info": self._video.info.model_copy(update={
-                    "extracted_path": extracted_dir / f"{self._video.safe_name()}.mkv",
-                })})
+                self._video = replace(
+                    self._video,
+                    info=replace(self._video.info, extracted_path=extracted_dir / f"{self._video.safe_name()}.mkv"),
+                )
 
     def _load_or_enumerate(
         self,

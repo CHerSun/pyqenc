@@ -28,9 +28,10 @@ from the dotted notation.
 
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from pyqenc.audio.matrices import Layout, layout_channels
+from pyqenc.base_model import Model
 
 # Raw ffmpeg tokens that are aliases for a dotted normalized layout.
 _ALIAS_NORMALIZED: dict[str, str] = {
@@ -66,7 +67,7 @@ def _derive_channels(normalized: str) -> int:
         return _derive_channels(Layout.STEREO.value)
 
 
-class ChannelLayout(BaseModel):
+class ChannelLayout(Model):
     """A channel layout carrying both the faithful source token and its canonical form.
 
     ``ChannelLayout`` is the single internal representation of an audio track's

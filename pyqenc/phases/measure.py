@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     DEFAULT_SCREENSHOT_COUNT,
     FFMPEG_ARG_VF,
@@ -55,7 +56,7 @@ lazy from pyqenc.utils.visualization import QualityMeasurer
 # The standalone-measure sidecar (re-homed, Req 21)
 # ---------------------------------------------------------------------------
 
-class MeasureSidecar(BaseModel):
+class MeasureSidecar(Model):
     """Standalone measure sidecar (``<distorted_stem>.yaml``).
 
     Written by the ``measure`` command alongside the quality graph and

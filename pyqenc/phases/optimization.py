@@ -25,10 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from pyqenc.app_config import AppConfig, TestBasisConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     ENCODED_OUTPUT_DIR,
     ENCODING_WORKSPACE_DIR,
@@ -93,7 +94,7 @@ logger = logging.getLogger(__name__)
 # optimization.yaml — per-mode discriminated-union sidecars (Req 18-21, 61)
 # ---------------------------------------------------------------------------
 
-class _OptimizationSidecarBase(BaseModel):
+class _OptimizationSidecarBase(Model):
     """The common keys of both ``optimization.yaml`` variants.
 
     Fields are named for WHAT they identify (Req 61): ``source`` the source
@@ -891,9 +892,8 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
                 * len(strategies_to_test)
             )
 
-            test_chunk_ids = [c.safe_name() for c in test_chunks]
             phase_recovery = _recover_pairs(
-                work_dir, test_chunk_ids, strategies_to_test,
+                work_dir, test_chunks, strategies_to_test,
                 require_winner_sidecar = True,
             )
 
@@ -906,11 +906,9 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
 
             with ProgressBar(total_seconds, title="Optimization", total_count=total_count) as advance:
                 # Pre-advance the bar for already-complete pairs (their full duration)
-                chunks_by_id = {c.safe_name(): c for c in test_chunks}
-                for (chunk_id, _name), r in phase_recovery.pairs.items():
+                for (chunk, _strategy), r in phase_recovery.pairs.items():
                     if r.state == ArtifactState.COMPLETE:
-                        c = chunks_by_id[chunk_id]
-                        advance(c.end_timestamp - c.start_timestamp, AdvanceState.SKIPPED)
+                        advance(chunk.end_timestamp - chunk.start_timestamp, AdvanceState.SKIPPED)
 
                 try:
                     asyncio.run(
@@ -950,12 +948,10 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
             # alone was wrong on partial reruns: it only carries the strategies
             # encoded this run, leaving the already-complete strategies with
             # empty winners → size_bytes=0 and blank metrics in the sidecar.
-            winners_by_strategy: dict[str, list[EncodedChunk]] = {}
+            winners_by_strategy: dict[Strategy, list[EncodedChunk]] = {}
             for row in rows:
                 if row.state == ArtifactState.COMPLETE and isinstance(row.payload, EncodedChunk):
-                    winners_by_strategy.setdefault(
-                        row.payload.strategy.display_name(), [],
-                    ).append(row.payload)
+                    winners_by_strategy.setdefault(row.payload.strategy, []).append(row.payload)
             final_results = [
                 self._build_strategy_row(work_dir, test_chunks, strategy, winners_by_strategy)
                 for strategy in plan.strategies
@@ -1008,10 +1004,10 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
         # Searched: rows derive from the live ledger — the winner files of
         # the plan's strategies (never the persisted table). Sizes stat the
         # winners; metrics worst-chunk-aggregate from the winner sidecars.
-        winners_by_strategy: dict[str, list[EncodedChunk]] = {}
+        winners_by_strategy: dict[Strategy, list[EncodedChunk]] = {}
         for row in rows:
             if row.state == ArtifactState.COMPLETE and isinstance(row.payload, EncodedChunk):
-                winners_by_strategy.setdefault(row.payload.strategy.display_name(), []).append(row.payload)
+                winners_by_strategy.setdefault(row.payload.strategy, []).append(row.payload)
         final_results = sorted(
             [
                 self._build_strategy_row(work_dir, test_chunks, strategy, winners_by_strategy)
@@ -1333,7 +1329,7 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
         work_dir:            Path,
         test_chunks:         list[VideoStreamChunk],
         strategy:            Strategy,
-        winners_by_strategy: dict[str, list[EncodedChunk]],
+        winners_by_strategy: dict[Strategy, list[EncodedChunk]],
     ) -> StrategyRow:
         """Build one strategy's row from its test winners (both modes).
 
@@ -1345,13 +1341,13 @@ class OptimizationPhase(Phase[OptimizationPhaseResult]):
             work_dir:            Pipeline working directory.
             test_chunks:         The test-chunk set.
             strategy:            The strategy the row describes.
-            winners_by_strategy: Winner payloads per strategy display name.
+            winners_by_strategy: Each strategy with its winner payloads.
 
         Returns:
             The strategy's ``StrategyRow`` (worst-chunk values; empty metrics
             when nothing was measured).
         """
-        winners = winners_by_strategy.get(strategy.display_name(), [])
+        winners = winners_by_strategy.get(strategy, [])
         size_bytes = sum(safe_stat_size(w.stream.stream.file.path) or 0 for w in winners)
         return StrategyRow(
             strategy   = strategy.display_name(),

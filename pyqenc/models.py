@@ -3,13 +3,14 @@ Core data models for the quality-based encoding pipeline.
 
 This module defines all data structures used throughout the pipeline,
 including configuration, state tracking, and result objects.
-All models use Pydantic BaseModel for validation and serialisation.
+All models derive from :class:`~pyqenc.base_model.Model` for validation and
+serialisation.
 """
 # CHerSun 2026
 
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import Enum, IntEnum
 from fractions import Fraction
@@ -17,16 +18,15 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Final, Self
 
 from pydantic import (
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     PlainSerializer,
-    PrivateAttr,
     field_validator,
     model_validator,
 )
 
+from pyqenc.base_model import FingerprintExcluded, Model
 from pyqenc.constants import (
     DOWN_ARROW,
     FINGERPRINT_DIGEST_SIZE_BYTES,
@@ -58,7 +58,7 @@ dump as plain, unquoted scalars."""
 _FINGERPRINT_BELT_SEPARATOR: Final = f"{_NBSP}·{_NBSP}"
 """The fingerprint storage-form separator (belt · token)."""
 
-class Fingerprint(BaseModel):
+class Fingerprint(Model):
     """An opaque identity token (token-only — no belt).
 
     THE standard identity-comparison mechanism: one value type for everything
@@ -415,13 +415,14 @@ class ArtifactState(Enum):
 # ---------------------------------------------------------------------------
 
 
-class Strategy(BaseModel):
+class Strategy(Model):
     """Resolved encoding strategy — single owner of identity, codec, and ffmpeg args.
 
     Carries everything needed to identify the strategy — the uniform name pair
     (:meth:`display_name` for logs/sidecars, :meth:`safe_name` for filesystem
-    paths; both passthroughs since profile/preset names are validated safe at
-    config load) — and to encode with it: the codec's two argument stages and
+    paths: the profile name is validated safe at config load, a preset name
+    comes from the encoder and is sanitized on the way to the filesystem) —
+    and to encode with it: the codec's two argument stages and
     the ffmpeg arg generation.
 
     Attributes:
@@ -436,67 +437,24 @@ class Strategy(BaseModel):
     preset:       str
     profile:      str
     codec:        CodecConfig
-    profile_args: list[str]
-
-    FINGERPRINT_EXCLUDED_FIELDS: ClassVar[frozenset[str]] = frozenset({
-        "codec.default_quality",
-        "codec.quality_range",
-        "codec.quality_granularity",
-        "codec.quality_max_step",
-        "codec.name",
-        "codec.default_preset",
-        "codec.presets",
-        "codec.quality_label",
-    })
-    """Model fields excluded from the identity fingerprint (dotted paths).
-
-    The exclusion set is the quality-PROPOSAL domain — the search's steering
-    parameters, not product identity: ``default_quality`` is the starting
-    point, ``quality_range`` / ``quality_granularity`` /
-    ``quality_max_step`` bound and quantize which quality values get
-    PROPOSED. An attempt at a given quality is the same product whatever
-    proposals produced it (the quality value is the attempt's cache key),
-    so a proposal-domain change — notably the ``-q`` CLI override, which
-    rewrites the effective range — must not flip the fingerprint into the
-    fatal band; the fixed-quality map (fixed mode's key) and the mode tag
-    own quality-change invalidation. Found live 2026-10-09: a search→fixed
-    ``-q`` toggle fired the per-strategy catastrophic fatal and demanded
-    ``--force`` to wipe attempts that were perfectly valid products.
-    Plus the codec CONFIG-METADATA domain — fields that never reach the
-    encoder command: ``default_preset`` (the command carries the resolved
-    ``preset``), ``presets`` (the legal-value list, validation-only),
-    ``quality_label`` (display-only). The
-    set is declared here, next to what it excludes; every other field
-    participates by default (fail-safe: future fields over-invalidate
-    rather than slip through)."""
+    profile_args: tuple[str, ...]
 
     @property
     def fingerprint(self) -> Fingerprint:
-        """The strategy's resolved-args identity: hash of the canonical dump
-        minus :attr:`FINGERPRINT_EXCLUDED_FIELDS`.
+        """The strategy's resolved-args identity: hash of :meth:`identity_dump_json`.
 
-        Opaque — the dump itself is never persisted, and the token is never
-        re-validated into a ``Strategy`` (it omits ``default_quality``, a
-        required field, by construction). Consumers persist it and compare
-        with ``==`` — no model-shape knowledge at any comparison site.
-        Joining the name family: display/safe/fingerprint.
+        The codec's proposal domain and config metadata are left out by their
+        marks on ``CodecConfig``; the preset, the profile args and what reaches
+        the encoder take part. Opaque — the dump itself is never persisted,
+        and the token is never re-validated into a ``Strategy`` (it omits
+        fields a ``Strategy`` requires, by construction). Consumers persist it
+        and compare with ``==`` — no model-shape knowledge at any comparison
+        site. Joining the name family: display/safe/fingerprint.
 
         Returns:
             The strategy's identity fingerprint (token-only, no belt).
         """
-        return fingerprinter.of_text(
-            self.model_dump_json(exclude=self._fingerprint_exclude_spec()),
-        )
-
-    @classmethod
-    def _fingerprint_exclude_spec(cls) -> dict[str, set[str]]:
-        """Translate the dotted exclusion paths into pydantic's nested form."""
-        spec: dict[str, set[str]] = {}
-        for path in cls.FINGERPRINT_EXCLUDED_FIELDS:
-            parent, _, leaf = path.rpartition(".")
-            assert parent, f"only dotted paths are declared: {path!r}"
-            spec.setdefault(parent, set()).add(leaf)
-        return spec
+        return fingerprinter.of_text(self.identity_dump_json())
 
     @field_validator("preset", "profile", mode="before")
     @classmethod
@@ -512,11 +470,13 @@ class Strategy(BaseModel):
         return f"{self.profile}+{self.preset}"
 
     def safe_name(self) -> str:
-        """Filesystem-safe name — passthrough sanitize (validated safe at load).
+        """Filesystem-safe name: the display name with unsafe characters replaced.
 
-        Uniform pair with :meth:`display_name` (methods, like every named
-        element): consumers touching the filesystem always take the safe
-        name, no per-type thinking.
+        A profile name is already safe (validated at config load); a preset
+        name comes from the encoder and is sanitized here. Uniform pair with
+        :meth:`display_name` (methods, like every named element): consumers
+        touching the filesystem always take the safe name, no per-type
+        thinking.
         """
         return sanitize_filesystem_text(self.display_name())
 
@@ -555,7 +515,7 @@ class Strategy(BaseModel):
                         ``'{input}'`` sentinel.
         """
 
-        def _expand(args: list[str]) -> list[str]:
+        def _expand(args: Sequence[str]) -> list[str]:
             quality_str = str(quality)
             result: list[str] = []
             for arg in args:
@@ -598,7 +558,7 @@ class Strategy(BaseModel):
 # Scene boundary
 # ---------------------------------------------------------------------------
 
-class SceneBoundary(BaseModel):
+class SceneBoundary(Model):
     """A single scene boundary detected by the scene detector.
 
     Attributes:
@@ -614,7 +574,7 @@ class SceneBoundary(BaseModel):
 # Quality / codec configuration
 # ---------------------------------------------------------------------------
 
-class QualityTarget(BaseModel):
+class QualityTarget(Model):
     """Quality target specification for encoding.
 
     The identity is the metric-statistic pair itself — validated against the
@@ -713,7 +673,7 @@ FundingMaximum = Annotated[float, Field(gt=0.0, le=1.0)]
 """The absolute cap on the normalized funding budget — a normalized value."""
 
 
-class FundingPolicy(BaseModel):
+class FundingPolicy(Model):
     """The soft-target funding knobs, config-sourced end to end.
 
     The only home of the scale and the maximum: the scorer takes them from
@@ -731,7 +691,7 @@ class FundingPolicy(BaseModel):
     maximum: FundingMaximum
 
 
-class EncodingPlan(BaseModel):
+class EncodingPlan(Model):
     """The run's resolved encoding inputs — derived once, consumed everywhere.
 
     Produced by :meth:`pyqenc.app_config.AppConfig.build_encoding_plan` at the
@@ -769,29 +729,13 @@ class EncodingPlan(BaseModel):
     funding:    FundingPolicy
     scale:      ScaleSpec | None = None
 
-    # Whether the run pins the quality knob — derived once at construction
-    # in the after-validator (plain private-attr assignment works there
-    # even on frozen models; verified on pydantic 2.12.5). Storage is
-    # private so it can never be provided as input and stays outside the
-    # schema (model_dump / equality never see it); the property is the
-    # public read contract.
-    _fixed_quality: bool = PrivateAttr(default=False)
-
-    @model_validator(mode="after")
-    def _derive_fixed_quality(self) -> Self:
-        self._fixed_quality = bool(self.strategies) and all(
-            s.codec.quality_better == s.codec.quality_worse
-            for s in self.strategies
-        )
-        return self
-
     @model_validator(mode="after")
     def _validate_invariants(self) -> Self:
         """Construction-time plan invariants (typed — no dict plumbing).
 
         - No strategies, no plan: the plan IS the video encoding work; an
           empty strategy set is a configuration error, failed loudly at
-          the run boundary instead of minutes into the pipeline.
+          run boundary instead of minutes into the pipeline.
         - A searched (ranged) run must carry quality targets — without a
           judging reference the search degenerates into a single
           default-quality encode. Fixed runs legitimately omit targets: the
@@ -803,7 +747,7 @@ class EncodingPlan(BaseModel):
                 "Encoding plan has no strategies — there is nothing to encode. "
                 "Check encoding.strategies / --strategies."
             )
-        if not self._fixed_quality and not self.targets:
+        if not self.fixed_quality and not self.targets:
             raise ValueError(
                 "Searched run has no quality targets — the search has no bar "
                 "to meet. Provide targets via --targets (a target profile "
@@ -818,11 +762,13 @@ class EncodingPlan(BaseModel):
         """Whether the run pins the quality knob: every strategy's effective
         range is a single point (``quality_better == quality_worse``).
 
-        Derived, never an input — a collapsed config profile and the
-        ``-q`` override produce the same value here. Computed once at
-        construction; this property is the read contract.
+        Derived from ``strategies``, never an input — a collapsed config
+        profile and the ``-q`` override produce the same value here.
         """
-        return self._fixed_quality
+        return bool(self.strategies) and all(
+            s.codec.quality_better == s.codec.quality_worse
+            for s in self.strategies
+        )
 
     @property
     def measures_attempts(self) -> bool:
@@ -836,7 +782,7 @@ class EncodingPlan(BaseModel):
         measurement opt-out (no reporting) each skips them alone.
         """
         return (
-            (not self._fixed_quality)
+            (not self.fixed_quality)
             or (self.optimize and self.measure)
         )
 
@@ -912,8 +858,24 @@ def quality_alignment_error(
     )
 
 
-class CodecConfig(BaseModel):
-    """Configuration for a video codec.
+class CodecConfig(Model):
+    """Configuration for a video codec — a frozen value.
+
+    Frozen, and its three argument lists are tuples, so that a
+    :class:`Strategy` holding it is hashable and can key a table.
+
+    Two groups of fields are marked :class:`~pyqenc.base_model.FingerprintExcluded`:
+    a strategy's fingerprint (``Strategy.fingerprint``) ignores them.
+    ``default_quality``, ``quality_range``, ``quality_granularity`` and
+    ``quality_max_step`` only steer which quality values the search proposes —
+    an attempt at a given quality is the same product whichever proposals led
+    to it, so a narrowed range (a profile's, or the ``-q`` override) must not
+    invalidate attempts. A changed quality is caught where it matters: a
+    fixed run records the quality it used, and the mode tag tells a fixed run
+    from a searched one. ``name``, ``default_preset``, ``presets`` and
+    ``quality_label`` never reach the encoder command. Everything else —
+    ``resolution_granularity``, ``pre_input_args``, ``encoder_args`` — is the
+    product.
 
     Attributes:
         name:            Codec identifier (e.g., ``'h264-8bit'``, ``'h265-10bit'``).
@@ -959,32 +921,52 @@ class CodecConfig(BaseModel):
                            filter leaves no empty chain segment behind (a
                            trailing option ``:`` may remain; ffmpeg tolerates
                            it).
-        presets:         List of presets supported by this encoder.
+        presets:         Names of the presets supported by this encoder.
     """
 
-    name:                str
-    quality_label:       str
-    quality_granularity: Decimal
-    quality_range:       tuple[Decimal, Decimal]
-    default_quality:     Decimal
-    default_preset:      str
-    resolution_granularity: int          = 2
-    quality_max_step:    Decimal|None   = None
-    presets:             list[str]      = Field(default_factory=list)
-    pre_input_args:      list[str]      = Field(default_factory=list)
-    encoder_args:        list[str]      = Field(default_factory=list)
+    model_config = ConfigDict(frozen=True)
+
+    name:                   Annotated[str, FingerprintExcluded]
+    quality_label:          Annotated[str, FingerprintExcluded]
+    quality_granularity:    Annotated[Decimal, FingerprintExcluded]
+    quality_range:          Annotated[tuple[Decimal, Decimal], FingerprintExcluded]
+    default_quality:        Annotated[Decimal, FingerprintExcluded]
+    default_preset:         Annotated[str, FingerprintExcluded]
+    resolution_granularity: int                                   = 2
+    quality_max_step:       Annotated[Decimal | None, FingerprintExcluded] = None
+    presets:                Annotated[tuple[str, ...], FingerprintExcluded] = ()
+    pre_input_args:         tuple[str, ...]                         = ()
+    encoder_args:           tuple[str, ...]                         = ()
+
+    @classmethod
+    def from_config(cls, key: str, entry: dict) -> Self:
+        """Build a codec from its entry under ``codecs``.
+
+        The config stores codecs as ``{key: {fields}}``. The key is what a
+        profile's ``codec`` refers to; it is also the codec's name, unless the
+        entry carries a ``name`` of its own, which then wins.
+
+        Args:
+            key:   The entry's key under ``codecs``.
+            entry: The entry's fields.
+
+        Returns:
+            The codec.
+        """
+        fields = {**entry, "name": entry.get("name", key)}
+        return cls(**fields)
 
     @model_validator(mode="after")
     def _validate_default_preset(self) -> Self:
-        """Ensure ``default_preset`` is a member of ``presets``.
+        """Ensure ``default_preset`` is one of ``presets``.
 
         Raises:
-            ValueError: If ``default_preset`` is not in the ``presets`` list.
+            ValueError: If ``default_preset`` is not one of ``presets``.
         """
         if self.default_preset not in self.presets:
             raise ValueError(
                 f"Codec '{self.name}': default_preset '{self.default_preset}' "
-                f"is not in the presets list {self.presets}."
+                f"is not in the presets list {', '.join(self.presets)}."
             )
         return self
 
@@ -1047,7 +1029,7 @@ class CodecConfig(BaseModel):
 
 
 
-class AttemptMetadata(BaseModel):
+class AttemptMetadata(Model):
     """Metadata about a completed encoded chunk attempt artifact on disk.
 
     Facts of the attempt as known at its exact cache address: the path is
@@ -1073,7 +1055,7 @@ class AttemptMetadata(BaseModel):
 # Resolution — the derivable dimension value
 # ---------------------------------------------------------------------------
 
-class Resolution(BaseModel):
+class Resolution(Model):
     """Pixel dimensions as a mathematical value: ``width x height``.
 
     The output resolution of any encoded product is fully DERIVABLE — the
@@ -1146,8 +1128,11 @@ class Resolution(BaseModel):
 # Crop parameters
 # ---------------------------------------------------------------------------
 
-class CropParams(BaseModel):
-    """Black border crop parameters.
+class CropParams(Model):
+    """Black border crop parameters — a frozen value.
+
+    Frozen because a chunk's identity includes its crop: a chunk and an
+    attempt are hashable only if every model they hold is.
 
     Attributes:
         top:    Pixels to crop from top.
@@ -1155,6 +1140,8 @@ class CropParams(BaseModel):
         left:   Pixels to crop from left.
         right:  Pixels to crop from right.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     top:    int = 0
     bottom: int = 0
@@ -1307,7 +1294,7 @@ class ScaleMode(str, Enum):
     EXACT   = "exact"
 
 
-class ScaleSpec(BaseModel):
+class ScaleSpec(Model):
     """The run's requested output scale — the plan-level, pre-probe form.
 
     Built exactly once at the run boundary (the CLI target plus the config's
@@ -1381,7 +1368,7 @@ class ScaleSpec(BaseModel):
         return cls(mode=mode, width=width, height=height, algorithm=algorithm)
 
 
-class ResolvedScale(BaseModel):
+class ResolvedScale(Model):
     """The probe-resolved output scale — the concrete pixel-shaping value.
 
     ``OFF`` is the resolved state of both "no request" and any request that

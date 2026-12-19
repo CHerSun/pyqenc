@@ -71,6 +71,14 @@ ignore = [
     "PYI041",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# A pydantic model may give a list field a literal default (`extra_args: list[str] = []`):
+# pydantic copies the default per instance. Ruff allows that only for a class naming
+# pydantic's BaseModel directly and cannot follow pyqenc.base_model.Model — listed per
+# file, for the files that declare such defaults.
+"pyqenc/app_config.py" = ["RUF012"]
+"pyqenc/phases/extraction.py" = ["RUF012"]
+
 [tool.ty.src]
 # Archived spec material (.kiro/specs, kept verbatim), the setuptools build
 # artifact tree (stale package copies) and the PEP 723 standalones under

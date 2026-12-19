@@ -36,7 +36,6 @@ _STRATEGY_ALT = next(
     if s.preset == "slow" and s.profile == "h265"
 )
 _CHUNK_ID   = "00꞉00꞉00․000-00꞉01꞉30․000"
-_STRATEGY   = _STRATEGY_OBJ.display_name()
 _SAFE_STRAT = _STRATEGY_OBJ.safe_name()
 _RESOLUTION = "1920x800"
 _QUALITY     = Decimal("18.0")
@@ -60,7 +59,7 @@ def _make_complete_pair(encoded_dir: Path, chunk_id: str = _CHUNK_ID, quality: D
     mkv     = encoded_dir / _EC.format_winner_file_name(chunk_id)
     sidecar = encoded_dir / _EC.format_winner_sidecar_name(chunk_id)
     mkv.write_bytes(b"\x00" * 512)
-    write_yaml_atomic(sidecar, {"quality": str(quality), "targets_met": True, "frame_count": 24, "metrics": {"vmaf-min": 94.5}})
+    write_yaml_atomic(sidecar, {"quality": str(quality), "frame_count": 24, "metrics": {"vmaf-min": 94.5}})
     return mkv
 
 
@@ -77,12 +76,12 @@ class TestRecoverEncodingAttempts:
 
         recovery = _recover_pairs(
             work_dir  = tmp_path,
-            chunk_ids = [_CHUNK_ID],
+            chunks     = [_CHUNK],
             strategies = [_STRATEGY_OBJ],
             require_winner_sidecar = True,
         )
 
-        pair = recovery.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = recovery.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state        == ArtifactState.COMPLETE
         assert pair.winning_file == winning
         assert recovery.pending  == []
@@ -91,14 +90,14 @@ class TestRecoverEncodingAttempts:
         """A pair with no encoded/ directory is ABSENT."""
         recovery = _recover_pairs(
             work_dir  = tmp_path,
-            chunk_ids = [_CHUNK_ID],
+            chunks     = [_CHUNK],
             strategies = [_STRATEGY_OBJ],
             require_winner_sidecar = True,
         )
 
-        pair = recovery.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = recovery.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.ABSENT
-        assert (_CHUNK_ID, _STRATEGY) in recovery.pending
+        assert (_CHUNK, _STRATEGY_OBJ) in recovery.pending
 
     def test_absent_pair_when_mkv_missing_sidecar(self, tmp_path: Path) -> None:
         """A .mkv without a .yaml sidecar is not COMPLETE — pair is ABSENT."""
@@ -110,33 +109,33 @@ class TestRecoverEncodingAttempts:
 
         recovery = _recover_pairs(
             work_dir  = tmp_path,
-            chunk_ids = [_CHUNK_ID],
+            chunks     = [_CHUNK],
             strategies = [_STRATEGY_OBJ],
             require_winner_sidecar = True,
         )
 
-        pair = recovery.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = recovery.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.state == ArtifactState.ABSENT
 
     def test_multiple_chunks_mixed_states(self, tmp_path: Path) -> None:
         """Multiple chunks: some COMPLETE, some ABSENT."""
-        chunk_a     = "00꞉00꞉00․000-00꞉01꞉00․000"
-        chunk_b     = "00꞉01꞉00․000-00꞉02꞉00․000"
+        chunk_a     = _chunk(0.0, 60.0)
+        chunk_b     = _chunk(60.0, 120.0)
         encoded_dir = tmp_path / "encoded" / _SAFE_STRAT
-        _make_complete_pair(encoded_dir, chunk_id=chunk_a)
+        _make_complete_pair(encoded_dir, chunk_id=chunk_a.safe_name())
         # chunk_b has no files
 
         recovery = _recover_pairs(
             work_dir  = tmp_path,
-            chunk_ids = [chunk_a, chunk_b],
+            chunks    = [chunk_a, chunk_b],
             strategies = [_STRATEGY_OBJ],
             require_winner_sidecar = True,
         )
 
-        assert recovery.pairs[(chunk_a, _STRATEGY)].state == ArtifactState.COMPLETE
-        assert recovery.pairs[(chunk_b, _STRATEGY)].state == ArtifactState.ABSENT
-        assert (chunk_b, _STRATEGY) in recovery.pending
-        assert (chunk_a, _STRATEGY) not in recovery.pending
+        assert recovery.pairs[(chunk_a, _STRATEGY_OBJ)].state == ArtifactState.COMPLETE
+        assert recovery.pairs[(chunk_b, _STRATEGY_OBJ)].state == ArtifactState.ABSENT
+        assert (chunk_b, _STRATEGY_OBJ) in recovery.pending
+        assert (chunk_a, _STRATEGY_OBJ) not in recovery.pending
 
     def test_winning_file_path_is_correct(self, tmp_path: Path) -> None:
         """winning_file points to the actual .mkv, not a placeholder."""
@@ -145,12 +144,12 @@ class TestRecoverEncodingAttempts:
 
         recovery = _recover_pairs(
             work_dir  = tmp_path,
-            chunk_ids = [_CHUNK_ID],
+            chunks     = [_CHUNK],
             strategies = [_STRATEGY_OBJ],
             require_winner_sidecar = True,
         )
 
-        pair = recovery.pairs[(_CHUNK_ID, _STRATEGY)]
+        pair = recovery.pairs[(_CHUNK, _STRATEGY_OBJ)]
         assert pair.winning_file is not None
         assert pair.winning_file.exists()
         assert pair.winning_file == winning
@@ -180,6 +179,25 @@ from pyqenc.utils.disk_space import InsufficientSpaceError
 from pyqenc.utils.disk_space import SpaceGuard as _SpaceGuard
 from pyqenc.utils.ffmpeg_runner import FFmpegRunResult as _FFR
 from pyqenc.utils.visualization import QualityMeasurer as _QMeasurer
+
+
+def _chunk(start: float, end: float) -> _VSC:
+    """A chunk over the window ``[start, end)`` — its safe name is the window in its on-disk spelling."""
+    from pyqenc.models import CropParams
+    from pyqenc.stream_model import ExtendedVideoStream, File, VideoStream, VideoStreamInfo
+
+    return _VSC(
+        stream=ExtendedVideoStream(
+            stream=VideoStream(file=File(path=Path("source.mkv")), info=VideoStreamInfo(track_id=0)),
+            frame_count=0,
+            crop=CropParams(),
+        ),
+        start_timestamp=start, end_timestamp=end, frame_count=0,
+    )
+
+
+_CHUNK = _chunk(0.0, 90.0)
+"""The chunk whose winner files are written under ``_CHUNK_ID``."""
 
 
 def _fixed_strategy() -> _Strategy:
@@ -901,7 +919,6 @@ class TestEncodingPresentationTargets:
         quality_range_override: tuple[_D, _D] | None,
         anchor_targets: list[QualityTarget],
         winner_metrics: dict[str, float] | None = None,
-        winner_targets_met: bool = True,
         optimize: bool = True,
         measure: bool = True,
         targets: list[str] | None = None,
@@ -1021,12 +1038,12 @@ class TestEncodingPresentationTargets:
                 write_yaml_atomic(
                     winner_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
                     {
-                        "quality": "20", "targets_met": winner_targets_met,
+                        "quality": "20",
                         "frame_count": 240, "metrics": winner_metrics,
                     },
                 )
             result = _EncodingResult()
-            result.encoded_chunks = {strategy.display_name(): [winner]}
+            result.encoded_chunks = {strategy: [winner]}
             result.encoded_count = 1
             return result
 
@@ -1119,7 +1136,6 @@ class TestSuboptimalOutcome:
             quality_range_override=(_D("18"), _D("18")),
             anchor_targets=[QualityTarget(identity=MetricStatKey.parse("vmaf-median"), value=91.0)],
             winner_metrics={"vmaf-median": 80.0},
-            winner_targets_met=False,
         )
         assert result.outcome is PhaseOutcome.COMPLETED
 
@@ -1151,7 +1167,6 @@ class TestSuboptimalOutcome:
             quality_range_override=None,
             anchor_targets=[],
             winner_metrics=metrics,
-            winner_targets_met=not missed,
         )
 
 
@@ -1265,7 +1280,7 @@ class TestWinningLimiterBasisLine:
         (winner_dir / _EC.format_winner_file_name(chunk.safe_name())).write_bytes(b"x" * 32)
         write_yaml_atomic(
             winner_dir / _EC.format_winner_sidecar_name(chunk.safe_name()),
-            {"quality": "18.0", "targets_met": True, "frame_count": 240, "metrics": {}},
+            {"quality": "18.0", "frame_count": 240, "metrics": {}},
         )
         save_model(work_dir / EncodingPhase.SIDECAR_NAME, EncodingSidecar(
             frames={},
@@ -1420,20 +1435,20 @@ class TestOneWinnerPerChunkGuard:
     def test_exact_match_passes(self, tmp_path: Path) -> None:
         chunks = [self._chunk(0.0, 10.0), self._chunk(10.0, 20.0)]
         result = _EncodingResult()
-        result.encoded_chunks[_STRATEGY] = [self._winner(c, tmp_path) for c in chunks]
+        result.encoded_chunks[_STRATEGY_OBJ] = [self._winner(c, tmp_path) for c in chunks]
         _assert_one_winner_per_chunk(result, chunks, [_STRATEGY_OBJ])
 
     def test_missing_winner_fails(self, tmp_path: Path) -> None:
         chunks = [self._chunk(0.0, 10.0), self._chunk(10.0, 20.0)]
         result = _EncodingResult()
-        result.encoded_chunks[_STRATEGY] = [self._winner(chunks[0], tmp_path)]
+        result.encoded_chunks[_STRATEGY_OBJ] = [self._winner(chunks[0], tmp_path)]
         with pytest.raises(AssertionError, match="missing"):
             _assert_one_winner_per_chunk(result, chunks, [_STRATEGY_OBJ])
 
     def test_same_span_duplicate_fails(self, tmp_path: Path) -> None:
         chunks = [self._chunk(0.0, 10.0)]
         result = _EncodingResult()
-        result.encoded_chunks[_STRATEGY] = [
+        result.encoded_chunks[_STRATEGY_OBJ] = [
             self._winner(chunks[0], tmp_path), self._winner(chunks[0], tmp_path),
         ]
         with pytest.raises(AssertionError, match="duplicate"):
@@ -1442,15 +1457,15 @@ class TestOneWinnerPerChunkGuard:
     def test_foreign_winner_fails(self, tmp_path: Path) -> None:
         chunks = [self._chunk(0.0, 10.0)]
         result = _EncodingResult()
-        result.encoded_chunks[_STRATEGY] = [self._winner(self._chunk(30.0, 40.0), tmp_path)]
+        result.encoded_chunks[_STRATEGY_OBJ] = [self._winner(self._chunk(30.0, 40.0), tmp_path)]
         with pytest.raises(AssertionError, match="unexpected"):
             _assert_one_winner_per_chunk(result, chunks, [_STRATEGY_OBJ])
 
     def test_failed_pair_excluded(self, tmp_path: Path) -> None:
         chunks = [self._chunk(0.0, 10.0), self._chunk(10.0, 20.0)]
         result = _EncodingResult()
-        result.failed_chunks = [(chunks[1].safe_name(), _STRATEGY)]
-        result.encoded_chunks[_STRATEGY] = [self._winner(chunks[0], tmp_path)]
+        result.failed_chunks = [(chunks[1], _STRATEGY_OBJ)]
+        result.encoded_chunks[_STRATEGY_OBJ] = [self._winner(chunks[0], tmp_path)]
         _assert_one_winner_per_chunk(result, chunks, [_STRATEGY_OBJ])
 
     def test_mixed_failure_across_strategies_passes(self, tmp_path: Path) -> None:
@@ -1463,9 +1478,9 @@ class TestOneWinnerPerChunkGuard:
         """
         chunks = [self._chunk(0.0, 10.0), self._chunk(10.0, 20.0)]
         result = _EncodingResult()
-        result.failed_chunks = [(chunks[1].safe_name(), _STRATEGY)]
-        result.encoded_chunks[_STRATEGY] = [self._winner(chunks[0], tmp_path)]
-        result.encoded_chunks[_STRATEGY_ALT.display_name()] = [
+        result.failed_chunks = [(chunks[1], _STRATEGY_OBJ)]
+        result.encoded_chunks[_STRATEGY_OBJ] = [self._winner(chunks[0], tmp_path)]
+        result.encoded_chunks[_STRATEGY_ALT] = [
             self._winner(c, tmp_path, strategy=_STRATEGY_ALT) for c in chunks
         ]
         _assert_one_winner_per_chunk(

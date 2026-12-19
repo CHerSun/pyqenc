@@ -17,10 +17,11 @@ and passed by reference through phase results:
   ``[start, end)`` timestamp window. No file on disk.
 - :class:`EncodedChunk` — EncodingPhase; an attempt as a stream (the attempt
   file's own video) composed with its source chunk, strategy and quality.
-- :class:`Chapters` / :class:`AudioOutput` / :class:`MergedVideo` — artifact
-  payloads (spec ``2026-09-28 artifact-model``): the container's chapter
-  edition, one processed (track, chain) audio output, and one merged output
-  per strategy with its measured facts.
+- :class:`Chapters` / :class:`MergedVideo` — artifact payloads (spec
+  ``2026-09-28 artifact-model``): the container's chapter edition, and one
+  merged output per strategy with its measured facts. The third payload,
+  :class:`~pyqenc.audio.chain.AudioOutput`, composes a resolved chain and
+  lives in the chain module, which imports this one.
 
 All fields are eager — no property access triggers a probe. Producer
 guarantees are guarded by plain asserts at consumers (a violated guarantee is
@@ -44,7 +45,6 @@ from typing import Annotated, Self
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -52,10 +52,10 @@ from pydantic import (
 )
 
 from pyqenc.audio.layout import ChannelLayout
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     AFORMAT_STREAM_RESTORE,
     ARESAMPLE_STREAM_RESTORE,
-    CHAIN_FILENAME_SUFFIX,
     FFMPEG_SELECTOR_PREFIX,
     RANGE_SEPARATOR,
     SELECTOR_KEY_CH,
@@ -122,7 +122,7 @@ DecimalYaml = Annotated[
 # Req 1 — File
 # ---------------------------------------------------------------------------
 
-class File(BaseModel):
+class File(Model):
     """A located file plus its cheap facts — no content identity.
 
     The base record for every file we reference without probing it:
@@ -170,7 +170,7 @@ class ProbedFile(File):
 # Req 2 — Stream infos (fast facet) and the generic Stream base
 # ---------------------------------------------------------------------------
 
-class StreamInfo(BaseModel):
+class StreamInfo(Model):
     """Container-level properties every stream carries (the fast facet).
 
     The placement pair (``start_timestamp`` / ``duration_seconds``) is
@@ -240,31 +240,28 @@ class StreamInfo(BaseModel):
         return hours * 3600 + minutes * 60 + seconds
 
     @classmethod
-    def _base_ffprobe_fields(cls, raw: dict) -> dict:
-        """The container-level fields every stream carries, from one ffprobe dict."""
-        tags = cls._tags_of(raw)
-        return {
-            "track_id":         int(raw.get("index", -1)),
-            "codec_name":       raw.get("codec_name"),
-            "language":         tags.get("language"),
-            "title":            tags.get("title") or tags.get("TITLE"),
-            "start_timestamp":  cls._float_or_none(raw.get("start_time")),
-            "duration_seconds": (
-                cls._float_or_none(raw.get("duration"))
-                if raw.get("duration") is not None
-                else cls._duration_from_tags(tags)
-            ),
-        }
-
-    @classmethod
     def from_ffprobe(cls, raw: dict) -> Self:
         """Build the info slice from one ffprobe stream dict.
 
         The info classes own their external-data mapping: ffprobe dicts become
-        typed fields exactly once, here. Subclasses extend with their own
-        fields.
+        typed fields exactly once, here. This method covers the fields every
+        stream carries. A subclass adds its own in one constructor call that
+        takes this instance's fields — ``cls(**base.__dict__, …)`` — so a field
+        of the base is never spelled again.
         """
-        return cls(**cls._base_ffprobe_fields(raw))
+        tags = cls._tags_of(raw)
+        return cls(
+            track_id         = int(raw.get("index", -1)),
+            codec_name       = raw.get("codec_name"),
+            language         = tags.get("language"),
+            title            = tags.get("title") or tags.get("TITLE"),
+            start_timestamp  = cls._float_or_none(raw.get("start_time")),
+            duration_seconds = (
+                cls._float_or_none(raw.get("duration"))
+                if raw.get("duration") is not None
+                else cls._duration_from_tags(tags)
+            ),
+        )
 
 
 class VideoStreamInfo(StreamInfo):
@@ -360,8 +357,9 @@ class VideoStreamInfo(StreamInfo):
                 pass
 
         width, height = raw.get("width"), raw.get("height")
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             fps          = float(fps_fraction) if fps_fraction is not None else None,
             fps_fraction = fps_fraction,
             resolution   = f"{width}x{height}" if width and height else None,
@@ -404,8 +402,9 @@ class AudioStreamInfo(StreamInfo):
         elif channels := raw.get("channels"):
             layout = ChannelLayout.parse(f"{channels}.0")
         sample_rate = cls._float_or_none(raw.get("sample_rate"))
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             layout        = layout,
             sample_rate   = int(sample_rate) if sample_rate is not None else None,
             sample_format = raw.get("sample_fmt"),
@@ -449,8 +448,9 @@ class SubtitleStreamInfo(StreamInfo):
     @classmethod
     def from_ffprobe(cls, raw: dict) -> Self:
         """Build from one ffprobe subtitle stream dict (forced flag from disposition)."""
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             is_forced=(raw.get("disposition") or {}).get("forced") == 1,
         )
 
@@ -487,9 +487,10 @@ class AttachmentStreamInfo(StreamInfo):
         attachments — the numbering mkvextract/mkvmerge key on. The
         enumerator walking the streams in file order assigns it.
         """
-        tags = StreamInfo._tags_of(raw)
+        tags = cls._tags_of(raw)
+        base = StreamInfo.from_ffprobe(raw)
         return cls(
-            **StreamInfo._base_ffprobe_fields(raw),
+            **base.__dict__,  # the fields every stream carries, validated by the base
             attachment_id = attachment_id,
             codec_type    = raw.get("codec_type", ""),
             mimetype      = tags.get("mimetype"),
@@ -497,7 +498,7 @@ class AttachmentStreamInfo(StreamInfo):
         )
 
 
-class Stream[InfoT: StreamInfo](BaseModel):
+class Stream[InfoT: StreamInfo](Model):
     """A stream inside a container: a :class:`File` composed with its info.
 
     The generic base earns its keep three ways: ``as_input()`` (the
@@ -675,7 +676,7 @@ def _format_display_name(
 # Req 3 — Extended video stream (slow facet)
 # ---------------------------------------------------------------------------
 
-class ExtendedVideoStream(BaseModel):
+class ExtendedVideoStream(Model):
     """A video stream carrying the slow facet: frame count, crop, and scale.
 
     The type every downstream video phase accepts — demanding it via the type
@@ -706,7 +707,7 @@ class ExtendedVideoStream(BaseModel):
 # Req 4 — Chunk (timestamp window)
 # ---------------------------------------------------------------------------
 
-class VideoStreamChunk(BaseModel):
+class VideoStreamChunk(Model):
     """An extended video stream bounded by a ``[start, end)`` timestamp window.
 
     Positioning works uniformly for CFR and VFR — no frame-index arithmetic
@@ -794,7 +795,7 @@ class VideoStreamChunk(BaseModel):
 # Req 14 — Encoded attempt as a stream
 # ---------------------------------------------------------------------------
 
-class EncodedChunk(BaseModel):
+class EncodedChunk(Model):
     """An encoding attempt: the attempt file's own video as a stream.
 
     Path, size and frame count are read through ``stream.file`` /
@@ -852,7 +853,7 @@ class EncodedChunk(BaseModel):
 # Artifact payload entities (spec ``2026-09-28 artifact-model``)
 # ---------------------------------------------------------------------------
 
-class Chapters(BaseModel):
+class Chapters(Model):
     """The container's chapter edition — an extraction payload, not a stream.
 
     Container-level (no ``track_id``, no ``-map`` selector). Its file name is
@@ -869,39 +870,7 @@ class Chapters(BaseModel):
     file: File
 
 
-class AudioOutput(BaseModel):
-    """One processed (track, chain) output — the audio phase's payload.
-
-    Composes the source audio stream with the producing chain's identity; the
-    resolved output facts are reachable through the composition (layout via
-    ``stream.info.layout``, codec via the chain resolvable from
-    ``chain_name`` + config). Disk name follows the existing derivation: the
-    stream's safe name plus ``" chain=<name>"``, the extension appended at the
-    materialization site.
-
-    Attributes:
-        stream:     The source audio stream the output was produced from.
-        chain_name: The producing chain's configured name.
-        output_path: The output's materialized location (the chain-output
-                     name at the audio dir — a pure function of identity).
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    stream:      AudioStream
-    chain_name:  str
-    output_path: LongPathYaml
-
-    def display_name(self) -> str:
-        """Display name — the stream's display name plus the chain token."""
-        return f"{self.stream.display_name()}{CHAIN_FILENAME_SUFFIX}{self.chain_name}"
-
-    def safe_name(self) -> str:
-        """Filesystem-safe name — the sanitized display form (no extension)."""
-        return sanitize_filesystem_text(self.display_name())
-
-
-class MergedVideo(BaseModel):
+class MergedVideo(Model):
     """One merged output per strategy — the merge phase's payload.
 
     Composes the strategy with the source identity needed for naming plus the

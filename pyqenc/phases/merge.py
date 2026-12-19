@@ -22,10 +22,11 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter
 
 from pyqenc.app_config import AppConfig
 from pyqenc.app_metrics import AppMetricKey, AppMetricsCollector
+from pyqenc.base_model import Model
 from pyqenc.constants import (
     APP_METRIC_KEY_MEASURE,
     APPROXIMATE_INDICATOR_SYMBOL,
@@ -99,7 +100,7 @@ lazy from pyqenc.utils.visualization import QualityMeasurer, create_quality_plot
 # merge.yaml replay aggregate
 # ---------------------------------------------------------------------------
 
-class _MergedSidecarBase(BaseModel):
+class _MergedSidecarBase(Model):
     """The common fields of both merged-output sidecar variants (Req 27).
 
     The per-output acceptance record, written next to each merged output
@@ -176,7 +177,7 @@ def load_merged_output_sidecar(sidecar_path: Path) -> MergedOutputSidecar | None
     return load_model(sidecar_path, _MERGED_OUTPUT_ADAPTER)
 
 
-class MergeSidecar(BaseModel):
+class MergeSidecar(Model):
     """``merge.yaml`` — the summary-replay aggregate ONLY.
 
     The per-output sidecars are the acceptance records (Req 28): this file
@@ -818,7 +819,7 @@ class MergePhase(Phase[MergePhaseResult]):
                                 pending_idx, pending_count,
                             )
                     else:
-                        chunk_count = len(encoded_chunks.get(strategy_name, []))
+                        chunk_count = len(encoded_chunks.get(strategy, []))
                         logger.info(
                             "%s%s%s (%d of %d): starting merge — %d chunks",
                             BRACKET_LEFT, strategy_name, BRACKET_RIGHT,
@@ -1020,7 +1021,7 @@ class MergePhase(Phase[MergePhaseResult]):
         strategy:       Strategy,
         output_file:    Path,
         source_stream:  ExtendedVideoStream,
-        encoded_chunks: dict[str, list[EncodedChunk]],
+        encoded_chunks: dict[Strategy, list[EncodedChunk]],
     ) -> bool:
         """Concatenate one strategy's encoded chunks into *output_file*.
 
@@ -1032,11 +1033,11 @@ class MergePhase(Phase[MergePhaseResult]):
 
         Args:
             strategy:       The strategy being merged; keys the
-                            ``encoded_chunks`` rows by display name, owns the
+                            ``encoded_chunks`` rows, owns the
                             options-file name via safe name.
             output_file:    The final output location; the tmp twin derives.
             source_stream:  The source stream (its true fps feeds propedit).
-            encoded_chunks: Encoding winners grouped by strategy display name.
+            encoded_chunks: Encoding winners grouped by their strategy.
 
         Returns:
             ``True`` when *output_file* is ready at its final name.
@@ -1049,7 +1050,7 @@ class MergePhase(Phase[MergePhaseResult]):
         strategy_chunks: list[Path] = [
             winner.stream.stream.file.path
             for winner in sorted(
-                encoded_chunks.get(strategy_name, []),
+                encoded_chunks.get(strategy, []),
                 key=lambda w: w.chunk.start_timestamp,
             )
         ]
@@ -1137,14 +1138,14 @@ class MergePhase(Phase[MergePhaseResult]):
         tmp_output.replace(output_file)
         return True
 
-    def _collect_encoded_chunks(self) -> dict[str, list[EncodedChunk]]:
+    def _collect_encoded_chunks(self) -> dict[Strategy, list[EncodedChunk]]:
         """Read the winning ``EncodedChunk`` objects from ``EncodingPhase.result``.
 
         The composed objects are resolved once by the shared dependency walk —
         path via ``stream.file.path`` (no duplicated fields).
 
         Returns:
-            Dict mapping strategy display names to their winner payloads.
+            Each strategy with its winner payloads.
         """
         return self._deps[EncodingPhase].encoded_chunks
 

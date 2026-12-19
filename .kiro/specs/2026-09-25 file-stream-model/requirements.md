@@ -17,6 +17,12 @@
 | Forward reference "In-memory stream objects (no on-disk extraction)" | `2026-09-11 audio-chains` §Forward references | Realized here for chain *inputs*: chains read the source via `AudioStream.as_input()` selectors instead of extracted `.mka` files. The `passthrough`-without-file idea remains out of scope (merge still needs external audio files). |
 | `VideoMetadata`/`ExtendedVideoMetadata`/`ChunkMetadata` lazy-property hierarchy | (code, no spec) | Replaced by the eager composition family below; lazy properties and in-place `video_meta=` population are removed. |
 
+### Superseded in part by later changes
+
+- Requirement 15.6, preset names (2026-12-14, TODO §89): no longer rejected at config
+  load — they come from the encoder, and `Strategy.safe_name()` sanitizes them on the
+  way to the filesystem. Profile names are still rejected; the bundled-names test stays.
+
 ### Related, not superseded
 
 - `2026-10-07 artifact-recovery-ownership` (later spec) — amends several of this spec's outcomes: attempt file names drop the resolution component (`<chunk>.q<q>.mkv`, no post-encode resolution rename — the name is fully known before encoding); `EncodedChunk` drops the `crf` payload field (quality is a fact of the winner sidecar only) and gains the static winner family `<chunk>.mkv`/`<chunk>.yaml`; `probe.yaml` gains `crop_source` (human-facing) and the source-fingerprint identity key; `chunking.yaml` gains `scene_threshold`/`min_scene_length` as invalidation keys; the merge output name family re-homes to the `MergedVideo` entity (per-strategy pinned-q suffix whenever collapsed). Composition, two-name doctrine, and unique-property dumps are unchanged.
