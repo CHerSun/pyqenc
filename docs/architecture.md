@@ -354,7 +354,7 @@ A crossing is where a target's straight line through two attempts reaches the ta
 
 The search is done when a passing and a failing attempt are adjacent (the exact boundary), when an endpoint itself has the result that leaves nothing to search, or when no untried grid point is reachable. The winner is the early-accepted attempt; otherwise the passing attempt with the smallest score, among equals the one nearest the worse endpoint; otherwise the best failing attempt, reported with `targets_met: false`.
 
-The measurements behind every choice of the rule are recorded in the [quality search research logbook](quality-search-research.md).
+The measurements behind every choice of the rule are recorded in the [quality search research logbook](quality-search-research.md); those behind the funding rule and the search under soft targets, in the [soft-target funding research logbook](soft-target-funding-research.md).
 
 The protocol:
 
