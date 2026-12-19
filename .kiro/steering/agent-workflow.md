@@ -18,6 +18,11 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 
 - All code remains in the project folder.
 
+## Watching a running command
+
+- A long-running command (a live pipeline run, a suite, an encode) writes its output to a log file outside the repo, and its progress is read from that file. Never pipe a live command's output straight into `tail` or another filter: a pipe shows nothing until the command ends, so a slow run and a hung one look the same. Watching the log with `tail -f` is fine.
+- Before reading slowness as a hang, check what the process is doing — its CPU time, and the child processes it has started.
+
 ## Project backlog (`TODO.md`)
 
 - Known issues and findings awaiting a design decision live in `TODO.md` in the project root.
