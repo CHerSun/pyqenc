@@ -52,6 +52,7 @@ from pyqenc.models import (
     _coerce_decimal_pair,
     quality_alignment_error,
 )
+from pyqenc.quality_metrics import MetricStatKey
 from pyqenc.utils.naming import is_filesystem_safe_name
 from pyqenc.utils.sizes import SizeYaml
 
@@ -733,7 +734,8 @@ class AppConfig(Model):
         Raises:
             ValueError: If any target string or strategy pattern is invalid,
                 the ``--targets`` value is neither raw pairs nor a profile
-                name, an explicit non-empty ``--targets`` is combined with
+                name, the resolved targets name one metric-statistic pair
+                twice, an explicit non-empty ``--targets`` is combined with
                 a single-point ``-q`` (a fixed run judges by its anchor and
                 consumes no targets; an empty list is API-legal for
                 script-driven fixed runs), the override violates a matched
@@ -744,6 +746,19 @@ class AppConfig(Model):
                 invalid.
         """
         resolved_targets = self._resolve_targets(targets)
+
+        # One target per metric-statistic pair: the pair is the one quantity
+        # every consumer judges by, so a second bar on it could only shadow
+        # the first. Checked on the resolved targets, whatever supplied them.
+        seen_identities: set[MetricStatKey] = set()
+        for target in resolved_targets:
+            if target.identity in seen_identities:
+                raise ValueError(
+                    f"The targets name the metric-statistic pair "
+                    f"{target.identity.display_name()!r} twice — one target per pair: "
+                    f"{', '.join(item.display_name() for item in resolved_targets)}"
+                )
+            seen_identities.add(target.identity)
 
         scale: ScaleSpec | None = None
         if scale_target is not None:

@@ -181,6 +181,12 @@ Config search order (first found wins):
 `--targets` accepts either form; raw pairs parse first, and a value that is
 neither valid pairs nor a profile name fails listing the available profiles.
 
+A metric-statistic pair may appear once in a set, whichever way the set is
+given — `--targets` or a `target_profiles` entry. A set with two bars on one
+pair is rejected when the plan is built (`Invalid configuration: The targets
+name the metric-statistic pair 'vmaf-min' twice …`). One metric may still be
+targeted under several statistics (`vmaf-min:95,vmaf-p10:96.5`).
+
 ### Soft targets
 
 A `~` prefix on a pair's value (`vmaf-min:~92.7`, also valid in

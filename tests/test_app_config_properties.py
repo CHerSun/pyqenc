@@ -5,6 +5,7 @@
 """
 
 import os
+from typing import ClassVar
 
 import pytest
 from hypothesis import assume, given, settings
@@ -15,6 +16,7 @@ from pyqenc.app_config import _deep_merge, load_app_config
 from pyqenc.audio.filters import PeakNormInstance
 from pyqenc.constants import HAMPEL_LOOKBACK
 from pyqenc.models import Strategy
+from pyqenc.quality_metrics import MetricStatKey
 
 # ---------------------------------------------------------------------------
 # Shared strategies
@@ -1625,6 +1627,92 @@ class TestValidationErrorOnInvalidStrings:
             f"'badpreset' preset or the strategies field.\n"
             f"  error: {error_str}"
         )
+
+
+_PAIRS: list[str] = [
+    f"{metric}-{statistic}"
+    for metric in ("vmaf", "ssim", "psnr", "vif")
+    for statistic in ("min", "p10", "median")
+]
+"""Metric-statistic pairs the one-target-per-pair property draws its sets from."""
+
+
+class TestOneTargetPerPair:
+    """One target per metric-statistic pair, checked where the plan is built.
+
+    Bug guarded: a target set could name one pair twice — from ``--targets``
+    or from a target profile — and the second bar shadowed the first: the
+    shifted value is stored per pair, so a hard target sharing its pair with
+    a soft one was judged on the shifted value and passed below its bar.
+
+    Validates: the plan-building contract of ``AppConfig.build_encoding_plan``.
+    """
+
+    STRATEGY: ClassVar[list[str]] = ["h265-aq+slow"]
+
+    def _plan(self, entries: list[str]):
+        return _BASE_CONFIG.build_encoding_plan(
+            optimize=True, measure=True, strategies=self.STRATEGY, targets=entries,
+        )
+
+    def test_happy_path_one_metric_under_several_statistics(self) -> None:
+        """A metric may be targeted under several statistics — only the pair
+        has to be unique, and the plan keeps the targets in their given order."""
+        plan = self._plan(["vmaf-min:95", "vmaf-p10:96.5", "ssim-med:98.5"])
+        assert [target.identity.display_name() for target in plan.targets] == [
+            "vmaf-min", "vmaf-p10", "ssim-median",
+        ]
+
+    def test_error_handling_raw_targets_naming_a_pair_twice(self) -> None:
+        """``--targets`` with two bars on one pair is rejected, naming the
+        pair and every target of the set."""
+        with pytest.raises(ValueError) as exc_info:
+            self._plan(["ssim-med:98.5", "vmaf-min:95", "vmaf-min:~92.7"])
+        message = str(exc_info.value)
+        assert "'vmaf-min' twice" in message
+        assert "vmaf-min:95.0" in message and "vmaf-min:~92.7" in message
+
+    def test_error_handling_the_same_entry_twice(self) -> None:
+        """Repeating one entry is a duplicated pair like any other."""
+        with pytest.raises(ValueError, match="'vmaf-min' twice"):
+            self._plan(["vmaf-min:~92.7", "vmaf-min:~92.7"])
+
+    def test_error_handling_a_target_profile_naming_a_pair_twice(self) -> None:
+        """A target profile is held to the same rule, whichever way it is
+        selected."""
+        data = _BASE_CONFIG.model_dump()
+        data["encoding"]["target_profiles"]["high"] = ["vmaf-min:95", "vmaf-min:~92.7"]
+        config = AppConfig.model_validate(data)
+
+        with pytest.raises(ValueError, match="'vmaf-min' twice"):
+            config.build_encoding_plan(optimize=True, measure=True)
+
+    @given(st.lists(
+        st.tuples(
+            st.sampled_from(_PAIRS),
+            st.floats(min_value=50.0, max_value=99.0),
+            st.booleans(),
+        ),
+        min_size=1, max_size=6,
+    ))
+    def test_properties_rejected_exactly_when_a_pair_repeats(self, drawn) -> None:
+        """A generated set builds exactly when no pair repeats — the plan
+        carries its targets in order — and is rejected naming the first pair
+        that repeats otherwise."""
+        entries = [
+            f"{pair}:{'~' if is_soft else ''}{bar:.1f}" for pair, bar, is_soft in drawn
+        ]
+        identities = [MetricStatKey.parse(pair) for pair, _bar, _soft in drawn]
+        repeated = next(
+            (key for i, key in enumerate(identities) if key in identities[:i]), None,
+        )
+        if repeated is None:
+            assert [target.identity for target in self._plan(entries).targets] == identities
+            return
+
+        with pytest.raises(ValueError) as exc_info:
+            self._plan(entries)
+        assert f"{repeated.display_name()!r} twice" in str(exc_info.value)
 
 
 # ---------------------------------------------------------------------------

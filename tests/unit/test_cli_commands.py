@@ -136,6 +136,20 @@ class TestPipelineHandlers:
         assert rc == 1
         assert recorded == {}
 
+    def test_targets_naming_a_pair_twice_rejected_before_the_entry_point(self, tmp_path) -> None:
+        """``--targets`` with two bars on one metric-statistic pair fails the
+        command before any entry point runs.
+
+        Bug guarded: the set loaded, and the second bar shadowed the first —
+        a hard target sharing its pair with a soft one passed below its bar.
+        """
+        rc, recorded = self._run(
+            "video", tmp_path, extra_args=["--targets", "vmaf-min:95,vmaf-min:~92.7"],
+        )
+
+        assert rc == 1
+        assert recorded == {}
+
     def test_audio_passes_no_plan_or_crop(self, tmp_path) -> None:
         rc, recorded = self._run("audio", tmp_path)
 

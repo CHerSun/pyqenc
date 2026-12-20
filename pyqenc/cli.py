@@ -481,7 +481,8 @@ def _build_plan(args: argparse.Namespace, config: AppConfig) -> EncodingPlan:
         ValueError: If any override value is invalid (unknown profile, quality
             override outside a codec's range or off its granularity grid,
             mixed quality labels under ``-q``, a mixed fixed/searched strategy
-            set, no strategies, or a searched run without targets).
+            set, no strategies, targets naming one metric-statistic pair
+            twice, or a searched run without targets).
     """
     return config.build_encoding_plan(
         optimize   = args.optimize,

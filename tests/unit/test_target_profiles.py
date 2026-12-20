@@ -36,6 +36,13 @@ _BUNDLED_ENTRIES = [
     entry for entries in _DEFAULT_PROFILES.values() for entry in entries
 ]
 _raw_entry = st.sampled_from(_BUNDLED_ENTRIES)
+
+
+def _pair_of(entry: str) -> str:
+    """A raw entry's metric-statistic pair — lists are unique by it: one target per pair."""
+    return entry.split(":", 1)[0]
+
+
 _profile_name = st.text(
     alphabet=st.characters(min_codepoint=ord("a"), max_codepoint=ord("z")),
     min_size=1,
@@ -137,12 +144,13 @@ class TestTargetProfileDispatchProperties:
             QualityTarget.parse(t) for t in _DEFAULT_PROFILES[name]
         ]
 
-    @given(raw=st.lists(_raw_entry, min_size=1, max_size=6))
+    @given(raw=st.lists(_raw_entry, min_size=1, max_size=6, unique_by=_pair_of))
     @settings(max_examples=100)
     def test_raw_lists_always_resolve_to_their_parse(
         self, raw: list[str],
     ) -> None:
-        """Any list of valid raw entries resolves to exactly its parse.
+        """Any list of valid raw entries naming distinct pairs resolves to
+        exactly its parse.
 
         Bug condition: valid raw values are diverted into profile lookup or
         reordered/dropped during dispatch — incumbent --targets behavior
@@ -156,7 +164,7 @@ class TestTargetProfileDispatchProperties:
     @given(
         profiles=st.dictionaries(
             keys=_profile_name,
-            values=st.lists(_raw_entry, min_size=1, max_size=4),
+            values=st.lists(_raw_entry, min_size=1, max_size=4, unique_by=_pair_of),
             min_size=1,
             max_size=4,
         ),

@@ -1368,7 +1368,7 @@ class TestWinningLimiterBasisLine:
             st.sampled_from(["vmaf", "psnr", "ssim", "vif"]),
             st.sampled_from(["min", "median", "p10"]),
             st.integers(min_value=10, max_value=1000).map(lambda t: t / 10),
-        ), min_size=1, max_size=3, unique=True),
+        ), min_size=1, max_size=3, unique_by=lambda target: target[:2]),
         limiter_count=st.integers(min_value=1, max_value=3),
     )
     def test_every_limiter_key_reads_against_a_stated_absolute(
