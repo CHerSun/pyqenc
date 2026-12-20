@@ -1,0 +1,126 @@
+# Budget-shifted soft targets
+
+<!-- markdownlint-disable MD024 -->
+
+- Created: 2026-12-20
+- Completed:
+
+## Cross-Spec Notes
+
+**Supersedes in part:**
+
+- `2026-12-08 soft-target-funding` — Requirement 6: early acceptance no longer
+  counts a soft miss's distance to its bar but its distance to the funding
+  edge. The score values of a passing or failing attempt with a soft target
+  change; the verdict does not.
+- `2026-12-05 quality-search` — Requirements 5.3, 6.4 and 8: a crossing and
+  the three-point step are computed on the values the search judges; for a
+  soft target that is its shifted value, not its measured one.
+
+**Related, not superseded:** the verdict, the budget, the cost, the leftover
+range and the two knobs of `2026-12-08 soft-target-funding`; every step rule
+of `2026-12-05 quality-search` beyond the values it reads.
+
+## Context
+
+Under soft targets the quality search stopped short of the cheapest passing
+quality. On a uniform grid of real attempts (one source, one encoder preset,
+116 chunks) 26 of the chunks ended 1 to 12 granularity steps early and the
+winners were 2.7 % larger than the best passing attempts. Two causes:
+
+- early acceptance asked whether a soft miss was within its `acceptance_delta`
+  of the bar — but for a soft target the edge is the funding edge, which can
+  lie several steps on;
+- the bracket had no usable crossing for a soft target that already missed
+  at the passing attempt, and the walk moved one granularity per attempt.
+
+One formulation removes both (rounds two to four of
+`docs/research/2026-12-19 soft-target-funding.md`): raise every soft target's
+measured value by the attempt's budget, in the target's own points, and treat
+the result exactly like a hard target — for the verdict, the crossing, the
+extrapolation and the acceptance delta. Replayed on the grid, the unchanged
+search then lands within one step of the best passing quality on every chunk
+with 3.66 attempts per chunk against 3.79 before and 3.68 under all-hard
+targets. The user approved the approach on 2026-12-20.
+
+## Terms
+
+- **Shifted value** — a soft target's measured value plus the attempt's
+  budget in that metric's points (`budget × comparison_range`): the value the
+  scorer and the search judge in its place. A hard target's shifted value is
+  its measured value.
+- Soft target, budget, cost, voucher, leftover range, funded pass, bracket,
+  crossing, back-step — as defined by the two earlier specs and
+  `docs/glossary.md`.
+
+## Requirements
+
+### Requirement 1: Shifted values
+
+1. When a target is soft, the scorer shall judge it on its shifted value.
+2. The scorer shall compute an attempt's budget from the measured values
+   exactly as before this spec.
+3. When no target is soft, the scorer and the quality search shall produce
+   the same scores, steps and winners as before this spec.
+
+### Requirement 2: Verdict and score
+
+1. When every hard target passes and every soft target's shifted value
+   reaches its bar, the scorer shall return a non-negative score; otherwise
+   it shall return a negative score.
+2. For a passing attempt the scorer shall return the sum over the targets of
+   shifted surplus divided by comparison range.
+3. For a failing attempt the scorer shall return the sum over the failing
+   targets of shifted deficit divided by comparison range.
+4. The verdict taxonomy shall keep reading measured values: a passing attempt
+   with at least one soft target below its bar is a funded pass.
+5. `_score_attempt` shall keep its signature and its errors.
+
+### Requirement 3: The search judges shifted values
+
+1. When the quality search records an attempt, it shall keep that attempt's
+   measured metrics and its shifted values.
+2. The quality search shall compute every crossing from the shifted values.
+3. The quality search shall report the winner's measured metrics as
+   `best_metrics`.
+4. `verdict`, `find_worst_target` and `failed_targets` shall keep reading
+   measured values.
+
+### Requirement 4: Early acceptance
+
+1. The scorer shall return `0.0` when the tightest target's shifted surplus is
+   within that target's `acceptance_delta`.
+2. Where an attempt's budget is positive, a soft target that reaches its bar
+   on measured values shall not on its own cause early acceptance.
+
+### Requirement 5: Reports
+
+1. The encoding phase's attempt lines, result lines, winning-limiter
+   distribution and frame counts shall keep reporting measured values.
+
+### Requirement 6: Documentation
+
+1. `docs/quality-targeting.md` and `docs/architecture.md` shall describe the
+   shifted values and the early acceptance of Requirement 4.
+2. `docs/glossary.md` shall define *shifted value*.
+3. The bundled config's funding comment shall say that the search judges a
+   soft target on its shifted value.
+4. Research logbooks shall live under `docs/research/` as
+   `YYYY-MM-DD <topic>.md`; the two existing ones shall move there.
+5. `AGENTS.md` shall state that rule for research logbooks.
+
+### Requirement 7: Tests
+
+1. The tests of target sets without a soft target shall pass unchanged.
+2. The test suite shall cover as happy paths: a bracket whose passing attempt
+   is funded and whose failing attempt fails a hard target steps to the
+   shifted crossing; an attempt at the funding edge is early-accepted; the
+   winner's reported metrics are the measured ones.
+3. The test suite shall check as properties, for generated curves: the
+   reported winner meets its targets exactly when its measured metrics score
+   non-negative; with a positive budget an attempt whose soft targets all
+   pass on measured values and whose hard targets all exceed their
+   `acceptance_delta` does not score `0.0`; with a zero budget a soft target
+   set walks exactly like the same targets marked hard.
+4. The test suite shall keep the error handling of a missing statistic in
+   `_score_attempt` and `record()`.
