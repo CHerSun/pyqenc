@@ -20,8 +20,12 @@ from pyqenc.phase import Artifact, ArtifactState, PhaseRegistry
 from pyqenc.phases.encoding import (
     EncodingPhase,
     EncodingSidecar,
+    LimiterSummary,
+    LimiterSummaryRow,
+    WinnerTally,
     _build_encoded_chunk,
     _scan_winner_sidecars,
+    _winner_tallies,
     _write_attempt_sidecar,
     _write_winner_sidecar,
 )
@@ -456,3 +460,43 @@ class TestReassertFramePreservation:
             ))
             phase._reassert_frame_preservation(None)
         assert not [r for r in caplog.records if "disagree" in r.message]
+
+
+class TestWinnerTallies:
+    """The per-strategy winner tally folded from the limiter summaries (spec
+    2026-12-20 budget-shifted-soft-targets, Req 8.1).
+
+    Bug guarded: the merge phase could not tell a strategy that met its
+    targets through funding from one with a winner below its targets — the
+    counts existed only inside the limiter table.
+    """
+
+    @staticmethod
+    def _row(stat: str, **counts: int) -> LimiterSummaryRow:
+        return LimiterSummaryRow(
+            limiter=MetricStatKey.parse(stat), med_quality=Decimal("18.0"), **counts,
+        )
+
+    def test_folds_every_limiter_row_into_its_strategy(self) -> None:
+        """The rows of one strategy sum into one tally; strategies stay apart."""
+        summaries = [
+            LimiterSummary(strategy="a", chunks=4, rows=[
+                self._row("vmaf-min", passed=2, missed=0, funded=1),
+                self._row("psnr-min", passed=0, missed=1),
+            ]),
+            LimiterSummary(strategy="b", chunks=1, rows=[
+                self._row("ssim-min", passed=0, missed=0, funded=1),
+            ]),
+        ]
+        tallies = _winner_tallies(summaries)
+        assert tallies == {
+            "a": WinnerTally(passed=2, funded=1, missed=1),
+            "b": WinnerTally(funded=1),
+        }
+        assert tallies["a"].total == 4
+        assert tallies["b"].total == 1
+
+    def test_nothing_to_show_gives_no_tally(self) -> None:
+        """Without a summary there is nothing to fold."""
+        assert _winner_tallies(None) == {}
+        assert _winner_tallies([]) == {}

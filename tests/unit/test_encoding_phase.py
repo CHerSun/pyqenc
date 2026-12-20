@@ -503,6 +503,7 @@ from pyqenc.phases.chunking import ChunkingPhaseResult
 from pyqenc.phases.encoding import (
     EncodingPhase,
     EncodingPhaseResult,
+    WinnerTally,
     _build_encoded_chunk,
     _EncodingResult,
 )
@@ -1151,6 +1152,20 @@ class TestSuboptimalOutcome:
         judged suboptimal; the run stays COMPLETED."""
         result, _ = self._run_searched(tmp_path, monkeypatch, missed=False, metrics=None)
         assert result.outcome is PhaseOutcome.COMPLETED
+        assert result.tallies == {}
+
+    def test_result_carries_the_winners_by_outcome(self, tmp_path: Path, monkeypatch) -> None:
+        """The result carries one tally per strategy — the record the merge
+        phase reports on: a winner below its targets counts as missed, a
+        clean one as passed."""
+        for name in ("missed", "clean"):
+            (tmp_path / name).mkdir()
+        missed, _ = self._run_searched(tmp_path / "missed", monkeypatch, missed=True)
+        clean, _  = self._run_searched(
+            tmp_path / "clean", monkeypatch, missed=False, metrics={"vmaf-min": 95.0},
+        )
+        assert list(missed.tallies.values()) == [WinnerTally(missed=1)]
+        assert list(clean.tallies.values()) == [WinnerTally(passed=1)]
 
     @staticmethod
     def _run_searched(
@@ -1200,8 +1215,8 @@ class TestWinningLimiterBasisLine:
         plan_targets: list[str],
         anchor_targets: list[QualityTarget],
         limiter_keys: list[MetricStatKey],
-    ) -> list[str]:
-        """Run EncodingPhase into full reuse and return its INFO messages.
+    ) -> tuple[list[str], EncodingPhaseResult]:
+        """Run EncodingPhase into full reuse; return its INFO messages and the result.
 
         The work dir carries one complete winner pair plus the replay
         aggregate, so the phase takes the reuse fast exit and renders the
@@ -1300,12 +1315,12 @@ class TestWinningLimiterBasisLine:
         with caplog.at_level(logging.INFO):
             result = phase.run(dry_run=False)
         assert result.outcome is PhaseOutcome.REUSED
-        return caplog.messages
+        return caplog.messages, result
 
     def test_search_run_states_configured_targets_above_table(self, tmp_path, caplog) -> None:
         """A searched run states the configured targets above the table, each in
         its display name."""
-        messages = self._run_reused_phase(
+        messages, _result = self._run_reused_phase(
             tmp_path, caplog,
             fixed=False, plan_targets=["vmaf-min:93.0", "psnr-median:40.0"],
             anchor_targets=[],
@@ -1314,9 +1329,19 @@ class TestWinningLimiterBasisLine:
         assert "Winning-limiter distribution" in messages
         assert "  targets: ◎  vmaf-min:93.0 · psnr-median:40.0" in messages
 
+    def test_reused_run_carries_the_persisted_winners_by_outcome(self, tmp_path, caplog) -> None:
+        """The fast exit reads no winner sidecar: the winners by outcome come
+        from the persisted limiter summary."""
+        _messages, result = self._run_reused_phase(
+            tmp_path, caplog,
+            fixed=False, plan_targets=["vmaf-min:93.0"],
+            anchor_targets=[], limiter_keys=[MetricStatKey.parse("vmaf-min")],
+        )
+        assert list(result.tallies.values()) == [WinnerTally(passed=1)]
+
     def test_fixed_run_labels_the_basis_as_anchor_targets(self, tmp_path, caplog) -> None:
         """A fixed run states the anchor targets — never the search-tuned config targets."""
-        messages = self._run_reused_phase(
+        messages, _result = self._run_reused_phase(
             tmp_path, caplog,
             fixed=True, plan_targets=["vmaf-min:93.0"],
             anchor_targets=[
@@ -1329,7 +1354,7 @@ class TestWinningLimiterBasisLine:
 
     def test_uncompared_fixed_run_renders_no_table(self, tmp_path, caplog) -> None:
         """A run with no judging basis (uncompared fixed) renders no table at all."""
-        messages = self._run_reused_phase(
+        messages, _result = self._run_reused_phase(
             tmp_path, caplog,
             fixed=True, plan_targets=["vmaf-min:93.0"],
             anchor_targets=[], limiter_keys=[],
@@ -1359,7 +1384,7 @@ class TestWinningLimiterBasisLine:
         specs = [f"{metric}-{stat}:{value}" for metric, stat, value in targets]
         limiter_keys = [MetricStatKey.parse(f"{metric}-{stat}")
                         for metric, stat, _ in targets[:limiter_count]]
-        messages = self._run_reused_phase(
+        messages, _result = self._run_reused_phase(
             base, caplog,
             fixed=False, plan_targets=specs,
             anchor_targets=[], limiter_keys=limiter_keys,

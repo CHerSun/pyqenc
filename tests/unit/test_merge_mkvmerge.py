@@ -34,6 +34,7 @@ import tempfile
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -45,6 +46,7 @@ from pyqenc.models import (
     ArtifactState,
     CleanupLevel,
     PhaseOutcome,
+    QualityTarget,
     SizedFingerprint,
     Strategy,
 )
@@ -53,12 +55,14 @@ from pyqenc.phases.audio import AudioPhase, AudioPhaseResult
 from pyqenc.phases.encoding import (
     EncodingPhase,
     EncodingPhaseResult,
+    WinnerTally,
 )
 from pyqenc.phases.extraction import ExtractionPhase, ExtractionPhaseResult
 from pyqenc.phases.job import JobPhase, JobPhaseResult
 from pyqenc.phases.merge import MergePhase
 from pyqenc.phases.optimization import OptimizationPhase, OptimizationPhaseResult
 from pyqenc.phases.probe import ProbePhase, ProbePhaseResult
+from pyqenc.quality import QualityVerdict
 from pyqenc.quality_metrics import MeasuredMetrics, MetricStatKey, TargetedMetrics
 from pyqenc.stream_model import (
     ExtendedVideoStream,
@@ -890,146 +894,217 @@ def _make_phase() -> MergePhase:
     )
 
 
-class TestMissedTargetsWarning:
-    """A missed quality target escalates to a WARNING naming every miss.
+def _targets_phase(targets: list[str], tallies: dict[str, WinnerTally]) -> MergePhase:
+    """A MergePhase whose probe carries *targets* and whose encoding result
+    carries the winner *tallies*; every other dependency is absent."""
+    plan      = _APP_CONFIG.build_encoding_plan(
+        optimize=True, measure=True, strategies=["h265-aq+slow"], targets=targets,
+    )
+    collector = NoOpAppMetricsCollector()
+    registry: dict = {}
+    probe = ProbePhase(_APP_CONFIG, registry, collector=collector, crop_params=None, plan=plan)
+    probe.result = ProbePhaseResult(
+        outcome=PhaseOutcome.COMPLETED, message="probe complete", plan=plan,
+    )
+    registry[ProbePhase] = probe
+    encoding = EncodingPhase(_APP_CONFIG, registry, collector=collector)
+    encoding.result = EncodingPhaseResult(
+        outcome=PhaseOutcome.COMPLETED, message="encoding complete", tallies=tallies,
+    )
+    registry[EncodingPhase] = encoding
+    return MergePhase(_APP_CONFIG, registry, collector=collector)
 
-    Bug guarded: the miss was previously signalled only by a ⚠ symbol on an
-    INFO-level completion line — wrong level for a warning, and no
-    wanted-vs-actual detail anywhere near the merge that produced it.
+
+class TestTargetsStateReport:
+    """The merged strategy's outcome is stated where the merge happened (spec
+    2026-12-20 budget-shifted-soft-targets, Req 8.4).
+
+    Bug guarded: the merge phase judged the whole video by the funding rule
+    and reported every soft target below its bar as "unfunded at merge
+    level" — a whole-video statistic has no budget, so the note could never
+    read otherwise, and a strategy that met every target through funding
+    read like a miss.
     """
 
-    def test_warning_names_missed_metrics_with_both_values(self, caplog) -> None:
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0, soft=True),
+        QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
+    ]
+    ALL_MET:     ClassVar[WinnerTally] = WinnerTally(passed=73, funded=43)
+    SOME_MISSED: ClassVar[WinnerTally] = WinnerTally(passed=70, funded=43, missed=3)
+
+    @staticmethod
+    def _report(caplog, targets, metrics, tally, *, fixed_quality: bool = False):
+        """Log the report and return its records."""
+        import logging as _logging
+
+        caplog.clear()
+        with caplog.at_level(_logging.INFO, logger="pyqenc.phases.merge"):
+            _make_phase()._report_targets_state(
+                targets, fixed_quality=fixed_quality,
+                strategy_name="h265+slow", metrics_dict=metrics, tally=tally,
+            )
+        return caplog.records
+
+    @staticmethod
+    def _messages(records, level: int) -> list[str]:
+        """The messages logged at *level*."""
+        return [record.getMessage() for record in records if record.levelno == level]
+
+    def test_hard_miss_is_a_warning_naming_the_missed_metrics(self, caplog) -> None:
         """The warning is WARNING level, names the strategy and each missed
         metric with its measured AND target value; met metrics stay out."""
         import logging as _logging
 
-        from pyqenc.models import QualityTarget
-
-        targets = [
-            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0),
-            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
-        ]
-        metrics = _mm(vmaf_min=88.3, psnr_min=43.5)   # vmaf missed, psnr met
-
-        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=False,
-                strategy_name="h265+ultrafast", metrics_dict=metrics,
-            )
-
-        warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
+        records = self._report(caplog, self.TARGETS, _mm(vmaf_min=96.5, psnr_min=42.8), None)
+        warnings = self._messages(records, _logging.WARNING)
         assert len(warnings) == 1, "exactly one warning expected"
-        msg = warnings[0].getMessage()
-        assert "h265+ultrafast" in msg
-        assert "vmaf-min" in msg and "88.3" in msg and "93.0" in msg
-        assert "psnr-min" not in msg, "met metrics must not appear in the warning"
+        msg = warnings[0]
+        assert "h265+slow" in msg and "missed quality targets" in msg
+        assert "psnr-min" in msg and "42.8" in msg and "43.0" in msg
+        assert "vmaf-min" not in msg, "met metrics must not appear in the warning"
 
-    def test_no_warning_when_all_targets_met(self, caplog) -> None:
-        import logging as _logging
+    def test_nothing_is_reported_when_every_target_is_met(self, caplog) -> None:
+        """A strategy that meets every target strictly says nothing — the
+        completion line and the summary table already carry it."""
+        assert self._report(caplog, self.TARGETS, _mm(vmaf_min=93.5, psnr_min=43.5), self.ALL_MET) == []
 
-        from pyqenc.models import QualityTarget
-
-        targets = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0)]
-        metrics = _mm(vmaf_min=96.5)
-
-        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=False,
-                strategy_name="h265+ultrafast", metrics_dict=metrics,
-            )
-
-        assert not [r for r in caplog.records if r.levelno == _logging.WARNING]
-
-    def test_warning_suppressed_on_fixed_quality_runs(self, caplog) -> None:
+    def test_report_suppressed_on_fixed_quality_runs(self, caplog) -> None:
         """Config targets are search-tuned vocabulary — at a fixed knob they
-        would read as all-miss noise, so the warning stays silent (Req 9.6)."""
+        would read as all-miss noise, so nothing is reported (Req 9.6)."""
+        assert self._report(
+            caplog, self.TARGETS, _mm(vmaf_min=88.3, psnr_min=42.8), self.SOME_MISSED,
+            fixed_quality=True,
+        ) == []
+
+    def test_funded_soft_targets_are_a_note_naming_the_funding(self, caplog) -> None:
+        """A soft target below its bar with every winner meeting its targets
+        is a note, never a warning: it states that the targets are met, how
+        many chunks by funding, and the merged shortfall."""
         import logging as _logging
 
-        from pyqenc.models import QualityTarget
-
-        targets = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0)]
-        metrics = _mm(vmaf_min=88.3)  # missed — but no warning on a fixed run
-
-        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=True,
-                strategy_name="h265+ultrafast", metrics_dict=metrics,
-            )
-
-        assert not [r for r in caplog.records if r.levelno == _logging.WARNING]
-
-    def test_warning_present_on_searched_runs(self, caplog) -> None:
-        """The searched-mode behavior is unchanged: a miss still escalates."""
-        import logging as _logging
-
-        from pyqenc.models import QualityTarget
-
-        targets = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0)]
-        metrics = _mm(vmaf_min=88.3)
-
-        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=False,
-                strategy_name="h265+ultrafast", metrics_dict=metrics,
-            )
-
-        assert [r for r in caplog.records if r.levelno == _logging.WARNING]
-
-    def test_soft_only_miss_is_info_not_warning(self, caplog) -> None:
-        """A soft miss alone never escalates — the slack is what the target
-        set asked for.  It is named at info with its typed target and the
-        shortfall, stating the merge-level funding refused it."""
-        import logging as _logging
-
-        from pyqenc.models import QualityTarget
-
-        targets = [
-            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0, soft=True),
-            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
-        ]
-        metrics = _mm(vmaf_min=91.6, psnr_min=44.5)  # soft miss only, rest met
-
-        with caplog.at_level(_logging.INFO, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=False,
-                strategy_name="h265+slow", metrics_dict=metrics,
-            )
-
-        assert not [r for r in caplog.records if r.levelno == _logging.WARNING]
-        infos = [r for r in caplog.records if r.levelno == _logging.INFO]
-        assert len(infos) == 1, "exactly one info line expected"
-        msg = infos[0].getMessage()
-        assert "h265+slow" in msg and "vmaf-min" in msg and "91.6" in msg
-        assert "vmaf-min:~93.0" in msg, "the soft target is named in its typed form"
-        assert "short 1.4" in msg
-        assert "unfunded" in msg
+        records = self._report(
+            caplog, self.TARGETS, _mm(vmaf_min=91.6, psnr_min=44.5), self.ALL_MET,
+        )
+        assert self._messages(records, _logging.WARNING) == []
+        notes = self._messages(records, _logging.INFO)
+        assert len(notes) == 1, "exactly one note expected"
+        msg = notes[0]
+        assert "h265+slow" in msg and "targets met" in msg
+        assert "43 of 116 chunk(s) by soft-target funding" in msg
+        assert "vmaf-min" in msg and "91.6" in msg and "vmaf-min:~93.0" in msg and "short 1.4" in msg
         assert "psnr-min" not in msg, "met metrics must not appear"
 
-    def test_hard_miss_escalates_with_soft_misses_listed(self, caplog) -> None:
-        """A hard miss keeps the WARNING; soft misses ride along, each named by
-        its typed target instead of reading as a hard failure."""
+    def test_note_without_a_tally_states_no_counts(self, caplog) -> None:
+        """Without the encoding phase's record the note states the shortfall
+        only — it claims nothing about the chunks."""
         import logging as _logging
 
-        from pyqenc.models import QualityTarget
+        records = self._report(caplog, self.TARGETS, _mm(vmaf_min=91.6, psnr_min=44.5), None)
+        notes = self._messages(records, _logging.INFO)
+        assert len(notes) == 1
+        assert "vmaf-min:~93.0" in notes[0] and "chunk(s)" not in notes[0]
 
-        targets = [
-            QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=93.0, soft=True),
-            QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=43.0),
-        ]
-        metrics = _mm(vmaf_min=91.6, psnr_min=42.8)  # hard miss + soft miss
+    def test_winner_below_targets_is_a_warning_naming_the_chunks(self, caplog) -> None:
+        """A chunk whose winner is below its targets fails the strategy: a
+        warning with the count and the merged shortfalls."""
+        import logging as _logging
 
-        with caplog.at_level(_logging.WARNING, logger="pyqenc.phases.merge"):
-            _make_phase()._log_missed_targets_warning(
-                targets, fixed_quality=False,
-                strategy_name="h265+slow", metrics_dict=metrics,
-            )
-
-        warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
+        records = self._report(
+            caplog, self.TARGETS, _mm(vmaf_min=91.0, psnr_min=44.5), self.SOME_MISSED,
+        )
+        warnings = self._messages(records, _logging.WARNING)
         assert len(warnings) == 1
-        msg = warnings[0].getMessage()
-        assert "missed quality targets" in msg
-        assert "psnr-min" in msg and "(target psnr-min:43.0)" in msg
+        msg = warnings[0]
+        assert "missed quality targets" in msg and "3 of 116 chunk(s) missed their targets" in msg
+        assert "vmaf-min:~93.0" in msg and "short 2.0" in msg
+        assert "psnr-min" not in msg, "met metrics must not appear"
+
+    def test_winner_below_targets_fails_a_clean_merged_output(self, caplog) -> None:
+        """The merged output can read above every bar while a chunk's winner
+        does not: the strategy still failed."""
+        import logging as _logging
+
+        records = self._report(
+            caplog, self.TARGETS, _mm(vmaf_min=96.0, psnr_min=44.5), self.SOME_MISSED,
+        )
+        assert self._messages(records, _logging.WARNING) == [
+            "⚠ h265+slow missed quality targets — 3 of 116 chunk(s) missed their targets",
+        ]
+
+    def test_hard_miss_escalates_with_chunks_and_soft_shortfalls_listed(self, caplog) -> None:
+        """A hard miss keeps the WARNING; the chunks below targets and the
+        soft shortfalls ride along, the soft one named by its typed target."""
+        import logging as _logging
+
+        records = self._report(
+            caplog, self.TARGETS, _mm(vmaf_min=91.6, psnr_min=42.8), self.SOME_MISSED,
+        )
+        warnings = self._messages(records, _logging.WARNING)
+        assert len(warnings) == 1
+        msg = warnings[0]
+        assert "missed quality targets" in msg and "3 of 116 chunk(s) missed their targets" in msg
+        assert "(target psnr-min:43.0)" in msg
         assert "vmaf-min:~93.0" in msg, "soft entry keeps its ~ marker"
+
+
+class TestLiveVerdict:
+    """The merged strategy's verdict behind the summary table's mark (spec
+    2026-12-20 budget-shifted-soft-targets, Req 8.2–8.3).
+
+    Bug guarded: the merge phase applied the funding rule to the whole video —
+    a whole-video statistic has no budget, so a strategy that met every
+    target through funding carried the miss mark.
+    """
+
+    STRATEGY  = "h265-aq+slow"
+    TARGETS: ClassVar[list[str]] = ["vmaf-min:~93.0", "psnr-min:43.0"]
+
+    def test_funded_soft_targets_do_not_fail_the_strategy(self) -> None:
+        """A soft target below its bar on the merged output passes while every
+        winner met its targets."""
+        phase = _targets_phase(self.TARGETS, {self.STRATEGY: WinnerTally(passed=73, funded=43)})
+        assert phase._live_verdict(_mm(vmaf_min=91.6, psnr_min=44.5), self.STRATEGY) is QualityVerdict.PASS
+
+    def test_hard_target_missed_on_the_merged_output_fails(self) -> None:
+        """Hard targets are judged on the merged output."""
+        phase = _targets_phase(self.TARGETS, {self.STRATEGY: WinnerTally(passed=116)})
+        assert phase._live_verdict(_mm(vmaf_min=96.0, psnr_min=42.8), self.STRATEGY) is QualityVerdict.MISS
+
+    def test_winner_below_targets_fails_the_strategy(self) -> None:
+        """A chunk whose winner is below its targets fails the strategy even
+        where the merged output reads above every bar."""
+        phase = _targets_phase(self.TARGETS, {self.STRATEGY: WinnerTally(passed=113, missed=3)})
+        assert phase._live_verdict(_mm(vmaf_min=96.0, psnr_min=44.5), self.STRATEGY) is QualityVerdict.MISS
+
+    def test_no_budget_is_applied_to_the_merged_output(self) -> None:
+        """A set of soft targets alone is not judged by a merge-level budget:
+        with the winners' record clean the strategy passes."""
+        phase = _targets_phase(["vmaf-min:~93.0"], {self.STRATEGY: WinnerTally(funded=116)})
+        assert phase._live_verdict(_mm(vmaf_min=91.6), self.STRATEGY) is QualityVerdict.PASS
+
+
+class TestInlineMetricMarks:
+    """The completion line's per-target marks (spec 2026-12-20
+    budget-shifted-soft-targets, Req 8.5)."""
+
+    TARGETS:  ClassVar[list[str]] = ["vmaf-min:~93.0", "psnr-min:43.0"]
+    STRATEGY  = "h265-aq+slow"
+
+    def test_funded_soft_target_below_its_bar_carries_the_approximate_mark(self) -> None:
+        """A soft target below its bar under funding reads ``≈``, never
+        ``✘``; a target above its bar keeps ``✔``."""
+        phase = _targets_phase(self.TARGETS, {self.STRATEGY: WinnerTally(passed=73, funded=43)})
+        line  = phase._fmt_inline_metrics(_mm(vmaf_min=91.6, psnr_min=44.5), chunks_missed=False)
+        assert "vmaf-min=91.6 ≈" in line and "psnr-min=44.5 ✔" in line
+        assert "✘" not in line
+
+    def test_truly_missed_targets_carry_the_miss_mark(self) -> None:
+        """A soft target below its bar on a strategy with a winner below its
+        targets, and a hard target below its bar, read ``✘``."""
+        phase = _targets_phase(self.TARGETS, {self.STRATEGY: WinnerTally(passed=113, missed=3)})
+        line  = phase._fmt_inline_metrics(_mm(vmaf_min=91.6, psnr_min=42.8), chunks_missed=True)
+        assert "vmaf-min=91.6 ✘" in line and "psnr-min=42.8 ✘" in line
 
 
 # ---------------------------------------------------------------------------
