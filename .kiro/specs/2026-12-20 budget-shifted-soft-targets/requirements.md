@@ -14,7 +14,8 @@
   soft alike, instead of the smallest passing hard surplus. Requirement 6:
   early acceptance no longer counts a soft miss's distance to its bar but its
   distance to the funding edge. The score values of a passing or failing
-  attempt with a soft target change; the verdict does not.
+  attempt with a soft target change; the verdict does not. Requirement 10:
+  the merge phase applies no funding verdict to a merged output.
 - `2026-12-11 funding-config` — Requirement 2: the aggregation inside
   `min(aggregation × funding_scale, funding_max)` is that mean; the scale and
   the maximum keep their order.
@@ -57,6 +58,15 @@ best passing quality on every chunk with 3.65 attempts per chunk against
 3.79 before and 3.68 under all-hard targets; a set of eleven soft targets
 lands on the best passing attempt of every chunk. The user approved the
 approach on 2026-12-20.
+
+One report was wrong under soft targets all along: the merge phase judged
+the whole video by the funding rule and reported every soft target below
+its bar as unfunded at merge level, and marked the strategy as a miss.
+Funding is decided per attempt; a whole-video statistic has no budget of its
+own, so that report could never read otherwise. The merged output's state is
+now read from the chunks' winners, which the encoding phase already counts
+(user ruling 2026-12-20: the miss mark belongs only to a strategy that truly
+missed something, never to one funded).
 
 ## Terms
 
@@ -150,3 +160,28 @@ approach on 2026-12-20.
    missing one exactly while its cost fits the budget.
 4. The test suite shall keep the error handling of a missing statistic in
    `_score_attempt` and `record()`.
+
+### Requirement 8: Merged-output state
+
+1. The encoding phase's result shall carry, per strategy, its winners by
+   outcome — strictly passing, funded, below their targets — from the
+   winning-limiter summaries on the processing path and from the persisted
+   ones on a fully-reused run.
+2. The merge phase shall judge hard targets on the merged output's metrics
+   and shall apply no funding there.
+3. A soft target below its bar on the merged output's metrics shall fail the
+   strategy only when one of its winners is below its targets.
+4. The merge phase shall report as a warning a strategy with a hard target
+   missed on the merged output or with a winner below its targets, naming
+   the chunks below their targets and every target below its bar; it shall
+   report as a note a strategy whose soft targets are below their bars while
+   every winner met its targets, naming the chunks by funding; it shall
+   report nothing for a strategy that meets every target strictly.
+5. The miss mark on the completion line and the summary table shall appear
+   only for a truly missed target; a soft target below its bar under funding
+   shall carry the approximate indicator on the completion line and no miss
+   mark on the table.
+6. The test suite shall cover as happy paths: the winner tally folded per
+   strategy and carried on both encoding paths; the three reports; the
+   verdict with funded soft targets, with a hard target missed and with a
+   winner below its targets; the completion line's marks.

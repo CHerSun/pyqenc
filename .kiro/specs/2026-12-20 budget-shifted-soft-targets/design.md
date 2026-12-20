@@ -54,6 +54,48 @@ shifted value is the funded verdict, and the end of the funded region is an
 ordinary crossing: a soft target already missing at the passing attempt is
 funded there and has a positive shifted surplus to interpolate from.
 
+## Merged-output state
+
+Funding is decided per attempt. The merged output is the concatenation of the
+chunks' winners, so its state is read from them, not judged by a budget on
+whole-video statistics:
+
+```
+miss   = a hard target below its bar on the merged output
+       or a winner below its targets (the strategy's winner tally)
+funded = a soft target below its bar on the merged output, no winner below its targets
+met    = nothing below its bar
+```
+
+- The encoding phase's result carries one `WinnerTally` per strategy —
+  passed, funded, missed — folded from the winning-limiter summaries its scan
+  already builds, and from the persisted summaries on a fully-reused run. The
+  phase's own `SUBOPTIMAL` outcome is the same count summed over strategies.
+- The merge phase reads only that tally. Its verdict judges hard targets on
+  the merged output with `QualitySearch.verdict` and fails the strategy on a
+  missed winner; it backs the summary table's mark.
+- `_report_targets_state` speaks once per strategy after the `Merged` line: a
+  warning for a miss, a note for the funded case, nothing for a strategy that
+  meets every target strictly. The report takes the tally as an argument, so
+  it reads no dependency.
+- The completion line marks a soft target below its bar under funding `≈`
+  and a truly missed target `✘`.
+
+The merge phase never reads a winner sidecar: what it needs about the chunks
+arrives on the encoding phase's result.
+
+## Changes in `pyqenc/phases/encoding.py` and `pyqenc/phases/merge.py`
+
+| Member | Change |
+|---|---|
+| `WinnerTally`, `_winner_tallies` | New: the winners by outcome, per strategy, folded from the limiter summaries |
+| `EncodingPhaseResult.tallies` | New: strategy display name → its `WinnerTally`, on the processing and the reused path |
+| `EncodingPhase._make_result` | Takes the tallies; the `SUBOPTIMAL` outcome sums their misses |
+| `MergePhase._live_verdict` | Takes the strategy name; hard targets on the merged output, a missed winner fails the strategy |
+| `MergePhase._report_targets_state` | Replaces `_log_missed_targets_warning`: warning, note or silence per strategy |
+| `MergePhase._fmt_inline_metrics` | Takes whether a winner is below its targets; marks a funded soft reading `≈` |
+| `MergePhase._render_merge_summary` | The table's verdict comes from `_live_verdict` |
+
 ## Changes in `pyqenc/quality.py`
 
 | Member | Change |
@@ -103,20 +145,24 @@ built.
 
 ## Call sites
 
-None outside `pyqenc/quality.py`: `encoding.py` and `merge.py` use `record`,
-`best_quality`, `best_metrics`, `best_targets_met` and the static helpers,
-whose contracts do not change.
+None outside `pyqenc/quality.py` for the scorer: `encoding.py` and `merge.py`
+use `record`, `best_quality`, `best_metrics`, `best_targets_met` and the
+static helpers, whose contracts do not change. The merged-output state
+(Requirement 8) is carried on `EncodingPhaseResult`, which the merge phase
+already consumes.
 
 ## Documentation
 
 - `docs/quality-targeting.md`: the funding section — the budget rule, shifted
   values and early acceptance at the funding edge; a set of soft targets
-  alone funds from the ones that pass.
+  alone funds from the ones that pass; how the merged output's state is read.
 - `docs/cli-reference.md`: the soft-target paragraph states the budget rule.
-- `docs/architecture.md`: the search section says what the walk reads, and
-  links the moved logbooks.
+- `docs/architecture.md`: the search section says what the walk reads, the
+  merge section how the merged output's verdict is derived; links the moved
+  logbooks.
 - `docs/glossary.md`: *shifted value* — a new term, for approval; *budget*
-  and *cost* become entries of their own; *voucher* is retired.
+  and *cost* become entries of their own; *voucher* is retired; the
+  approximate indicator also marks a soft reading under funding.
 - `pyqenc/default_config.yaml`: the funding comment states the mean budget.
 - `docs/research/`: the two logbooks, moved with `git mv`; `AGENTS.md` carries
   the rule.
@@ -128,6 +174,10 @@ whose contracts do not change.
   alone.
 - `tests/test_quality_search_properties.py`: the walk's happy paths and the
   properties of Requirement 7.
+- `tests/unit/test_encoding_winner_scan.py`, `tests/unit/test_encoding_phase.py`:
+  the winner tally folded per strategy and carried on both encoding paths.
+- `tests/unit/test_merge_mkvmerge.py`: the three reports, the verdict and
+  the completion line's marks (Requirement 8).
 - Tests that assert the old early acceptance on a soft miss or the old budget
   change with the rule; each rewritten test names the condition it guards.
 
@@ -148,7 +198,7 @@ whose contracts do not change.
 
 ## Cross-spec impact
 
-Dated notes under Requirements 3 and 6 of `2026-12-08 soft-target-funding`,
-under Requirement 2 of `2026-12-11 funding-config`, and under Requirements 5,
-6 and 8 of `2026-12-05 quality-search`, pointing here. The three specs stay
-active.
+Dated notes under Requirements 3, 6 and 10 of `2026-12-08
+soft-target-funding`, under Requirement 2 of `2026-12-11 funding-config`,
+and under Requirements 5, 6 and 8 of `2026-12-05 quality-search`, pointing
+here. The three specs stay active.

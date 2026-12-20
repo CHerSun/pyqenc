@@ -154,6 +154,16 @@ A single soft target (`--targets "vmaf-min:~95"`) can never be funded: while
 it misses, nothing passes and the budget is zero, so a miss fails as it would
 on a hard target.
 
+The merged video is never judged by funding: funding is decided per chunk,
+and a whole-video statistic has no budget of its own. At merge the hard
+targets are judged on the merged video and the chunks' outcome comes from the
+encoding phase. A strategy with a chunk whose winner is below its targets is
+reported as a miss and marked so in the summary table. A strategy whose soft
+targets sit below their bars on the whole video while every chunk met its
+targets is reported as met — so many chunks by funding — which is what soft
+targeting asks for; it is a note, not a miss. A strategy that meets every
+target strictly adds nothing: the summary table already says so.
+
 ## Winning-limiter distribution
 
 At the end of the encoding phase `pyqenc` prints a per-strategy summary that groups every chunk's winning attempt by its **limiter** — the target that decided the outcome for that chunk: the tightest satisfied target on a passing chunk, or the worst-missed target on a chunk whose search ended without a pass. The per-attempt `•`/`✘` markers aggregate into this table. It is also persisted in `encoding.yaml` and re-printed verbatim on fully-reused runs.

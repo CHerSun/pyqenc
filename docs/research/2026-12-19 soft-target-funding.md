@@ -745,6 +745,11 @@ TODO 199 are closed by it.
 Open by the user's ruling (2026-12-20): the knob values. At the shipped
 0.7 / 0.25 the mean budget funds more than the hard-targets-only minimum did
 (−15.6 % against −12.1 % on this source); a scale of about 0.35 reproduces
-the earlier level. Also open: one source and one fast preset; the
-merged-output verdict under soft targets, where the whole-video soft bars
-end below target at merge level.
+the earlier level. Also open: one source and one fast preset.
+
+Settled the same day outside the research: the merged-output report. The
+merge phase had judged the whole video by the funding rule — a whole-video
+statistic has no budget, so its soft bars always read "unfunded at merge
+level" — and marked a funded strategy as a miss. It now reads the chunks'
+outcome from the encoding phase's per-strategy winner tally (spec
+`2026-12-20 budget-shifted-soft-targets`, Requirement 8).

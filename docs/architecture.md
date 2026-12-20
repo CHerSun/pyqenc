@@ -444,7 +444,10 @@ row shape, one renderer, identical mechanics (`pyqenc/summary_tables.py`).
   full-movie rows at merge. The test anchor's identity flows to merge for
   the anchor-audit line only; its values participate nowhere there.
 - **Marks**: selection-only `◀` at optimization; `◀` smallest output plus
-  live `✔`/`✘` verdicts (search only) at merge — all derived at render.
+  live `✔`/`✘` verdicts (search only) at merge — all derived at render. The
+  merge verdict judges the hard targets on the merged output and fails a
+  strategy with a winner below its targets (the encoding phase's per-strategy
+  winner tally); a soft target below its bar under funding is no miss.
 - **Mechanics**: processing runs aggregate facts into rows and persist;
   fast-exit runs load the rows and re-render byte-identically (no output
   re-stat, no recomputation).

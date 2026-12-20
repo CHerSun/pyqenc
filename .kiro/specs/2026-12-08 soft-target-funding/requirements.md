@@ -82,4 +82,10 @@ CRF floor for one unreachable stat) — not size reduction as such.
 10. The merge phase shall apply the funding verdict to live merged-output
     verdicts; funded misses shall not raise the missed-targets warning,
     while unfunded and beyond-allowance misses shall.
+    *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets,
+    Requirement 8): the merge phase applies no funding verdict to a merged
+    output — funding is decided per attempt. Hard targets are judged on the
+    merged output; a soft target below its bar fails a strategy only when
+    one of its winners is below its targets, which the encoding phase's
+    result counts per strategy.*
 11. A funded winner's sidecar shall record `targets_met: true`.

@@ -27,9 +27,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   config, logs, and sidecars. Bare "target" in encoding context means this.
 - **soft target** — a quality target marked `~` whose bar may be missed by a
   fundable amount (`QualityTarget.soft`); unmarked targets are hard and gate
-  unconditionally. Spec 2026-12-08 soft-target-funding. `≈` never marks a
-  target — it is the glyph of approximately equal (funded pass, negligible
-  delta).
+  unconditionally. Spec 2026-12-08 soft-target-funding. `~` is the target's
+  only mark: `≈` is the glyph of approximately equal (funded pass,
+  negligible delta) and never spells a target.
 - **leftover range** — the room from a target's bar up to the metric's
   maximum (`100 − bar`).
 - **budget** — what a soft miss may be paid from: the passing targets'
@@ -40,8 +40,11 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
 - **cost** — a soft miss's shortfall over its comparison range; the miss
   passes exactly while its cost fits the budget. `funding_max` alone bounds
   how deep a funded miss can be.
-- **funded pass** — an attempt or verdict that passes with soft misses paid
-  from the budget; logged with the `≈` glyph, never a SUBOPTIMAL escalation.
+- **funded pass** — an attempt that passes with soft misses paid from the
+  budget; logged with the `≈` glyph, never a SUBOPTIMAL escalation. Funding
+  is decided per attempt only: a merged output is never judged by a budget,
+  and its soft readings below their bars carry `≈` while every chunk's
+  winner met its targets.
 - **shifted value** — the value a soft target is judged on as if it were
   hard: its measured value plus the attempt's budget in the metric's points
   (`budget × comparison_range`); a hard target's shifted value is its
