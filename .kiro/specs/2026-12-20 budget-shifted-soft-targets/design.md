@@ -12,8 +12,8 @@
 
 ## Non-goals
 
-- The values of the two knobs (`funding_scale`, `funding_max`); their meaning
-  and their order do not change.
+- The meaning and the order of the two knobs (`funding_scale`,
+  `funding_max`) and the value of the maximum.
 - Any change to the step rules, the opening step or the acceptance deltas.
 
 ## The budget
@@ -32,12 +32,13 @@ targets are the budget, so a set of soft targets alone funds. A single soft
 target has nothing to fund it and behaves as a hard one.
 
 On the grid (116 chunks, the shipped soft profile, the shifted search) the
-shipped knobs 0.7 / 0.25 give 3.65 attempts per chunk (423), every chunk
-within one step of the best passing quality, and a best passing size 15.6 %
-below the all-hard profile — against 12.1 % under the previous budget rule at
-the same knobs. The scale that keeps the previous funding level is about 0.35
-(research logbook, round five). The user ruled the knob values out of this
-spec (2026-12-20): they stay as shipped.
+default knobs 0.35 / 0.25 give 3.62 attempts per chunk (420), every chunk
+within one step of the best passing quality, and a best passing size 12.8 %
+below the all-hard profile. The scale is the lever for how deep funding
+goes: at 0.7 the same rule gives 15.6 %, at 0.2 9.8 %, with attempts and
+landing barely moving. The user set the default to 0.35 (2026-12-21) — the
+funding level of the previous budget rule, which allowed 12.1 % at 0.7 /
+0.25. One source and one preset stand behind these numbers.
 
 ## The shifted value
 
@@ -163,7 +164,8 @@ already consumes.
 - `docs/glossary.md`: *shifted value* — a new term, for approval; *budget*
   and *cost* become entries of their own; *voucher* is retired; the
   approximate indicator also marks a soft reading under funding.
-- `pyqenc/default_config.yaml`: the funding comment states the mean budget.
+- `pyqenc/default_config.yaml`: the funding comment states the mean budget,
+  its example runs on the default scale, and `funding_scale` is 0.35.
 - `docs/research/`: the two logbooks, moved with `git mv`; `AGENTS.md` carries
   the rule.
 
@@ -185,9 +187,10 @@ already consumes.
 
 - The three gates: `uvx ruff check`, `uvx ty check`, `uv run python -m pytest`.
 - Trajectory replay: the production class walks the grid's 116 ladders and
-  reproduces the research walk on three target sets — the all-hard profile
-  (427 attempts), the shipped soft profile (423) and every target soft (466)
-  — with the same path, attempt count and winner on every chunk.
+  reproduces the research walk on three target sets at the default knobs —
+  the all-hard profile (427 attempts), the shipped soft profile (420) and
+  every target soft (445) — with the same path, attempt count and winner on
+  every chunk.
 - A live run of the sample on `h265+ultrafast` that reuses the grid's work
   directory: winners land on the funding edge; log lines and the limiter
   table keep their form.

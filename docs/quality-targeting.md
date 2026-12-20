@@ -130,6 +130,9 @@ targets alone funds from the ones that pass. Funded attempts and winners are
 visible as `≈` states (a `fund` column in the winning-limiter distribution)
 with their deficits shown — they are not SUBOPTIMAL.
 
+`funding_scale` decides how deep funding goes — how far a soft miss may sit
+under its bar; the search's attempts and its landing barely depend on it.
+
 The search judges a soft target as if it were hard, on its **shifted value**:
 the measured value plus the attempt's budget, in the metric's points. A
 shifted value reaches the bar exactly when the miss's cost fits the budget,

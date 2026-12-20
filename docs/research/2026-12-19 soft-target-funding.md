@@ -31,6 +31,9 @@ fixed-denominator mean of round one, every passing target feeding it — ships
 with the shifted values in the same spec, which settles TODO 199. The knob
 values stay as shipped by the user's ruling.
 
+Status (2026-12-21): `funding_scale` defaults to 0.35, the funding level of
+the previous rule; the note is at the end of round five.
+
 ## What is researched and why
 
 Three questions, all raised from production logs:
@@ -742,10 +745,17 @@ Settled: the shifted values and the fixed-denominator mean budget ship
 together (spec `2026-12-20 budget-shifted-soft-targets`); TODO 198 and
 TODO 199 are closed by it.
 
-Open by the user's ruling (2026-12-20): the knob values. At the shipped
-0.7 / 0.25 the mean budget funds more than the hard-targets-only minimum did
-(−15.6 % against −12.1 % on this source); a scale of about 0.35 reproduces
-the earlier level. Also open: one source and one fast preset.
+Settled 2026-12-21: `funding_scale` defaults to 0.35, `funding_max` stays
+0.25 — the funding level of the previous rule (12.8 % below all-hard on this
+source, where that rule allowed 12.1 % at its 0.7). Through the production
+class at 0.35: 420 attempts, every chunk within one step, 112 of 116 on the
+best passing attempt; the lowest winner vmaf-p10 92.6. The scale is the
+lever for how deep funding goes — 0.2 gives 9.8 %, 0.7 gives 15.6 % — while
+attempts and landing barely move. One source and one fast preset stand
+behind it.
+
+Still open: one source and one fast preset for the scale (a second source
+is the check).
 
 Settled the same day outside the research: the merged-output report. The
 merge phase had judged the whole video by the funding rule — a whole-video

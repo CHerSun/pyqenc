@@ -9,7 +9,8 @@
 - [x] 7. `TODO.md`: drop the items this spec settles
 - [x] 8. Version 0.53.0
 - [x] 9. Gates: `uvx ruff check`, `uvx ty check`, `uv run python -m pytest`
-- [x] 10. Grid trajectory replay through the production class: 116 ladders on three target sets — 427, 423 and 466 attempts — the research winners
+- [x] 10. Grid trajectory replay through the production class: 116 ladders on three target sets — 427, 420 and 445 attempts — the research winners
 - [x] 11. Live run on the sample: `h265+ultrafast`, targets `high~`, the grid's work directory
 - [x] 12. Merged-output state: `WinnerTally` on `EncodingPhaseResult` from both encoding paths; the merge phase's verdict, report and marks read it; its tests (Requirement 8)
-- [x] 13. Review this spec against the three earlier specs; fill `- Completed:`
+- [x] 13. `funding_scale` defaults to 0.35; the bundled config's example runs on it (Requirement 6.3)
+- [x] 14. Review this spec against the three earlier specs; fill `- Completed:`

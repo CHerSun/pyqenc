@@ -54,10 +54,10 @@ target (round five of the same logbook) removes it and keeps the budget
 monotone.
 
 Replayed on the grid, the unchanged search then lands within one step of the
-best passing quality on every chunk with 3.65 attempts per chunk against
+best passing quality on every chunk with 3.62 attempts per chunk against
 3.79 before and 3.68 under all-hard targets; a set of eleven soft targets
-lands on the best passing attempt of every chunk. The user approved the
-approach on 2026-12-20.
+lands within one step on every chunk. The user approved the approach on
+2026-12-20 and set the default `funding_scale` to 0.35 on 2026-12-21.
 
 One report was wrong under soft targets all along: the merge phase judged
 the whole video by the funding rule and reported every soft target below
@@ -136,7 +136,8 @@ missed something, never to one funded).
 2. `docs/glossary.md` shall define *shifted value*, *budget* and *cost*, and
    shall retire *voucher*.
 3. The bundled config's funding comment shall state the budget rule and say
-   that the search judges a soft target on its shifted value.
+   that the search judges a soft target on its shifted value; the config
+   shall ship `funding_scale` 0.35 and `funding_max` 0.25.
 4. Research logbooks shall live under `docs/research/` as
    `YYYY-MM-DD <topic>.md`; the two existing ones shall move there.
 5. `AGENTS.md` shall state that rule for research logbooks.
