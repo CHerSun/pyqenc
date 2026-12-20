@@ -178,7 +178,7 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-10-05, post-config-resolution):** the config layer is swept — raw strings survive only as the YAML parse form; resolved state is objects (`EncodingPlan` on `ProbePhaseResult`; doctrine in coding-standards.md). The sweep remains open for the rest of the codebase.
 
-**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
+**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (funding surpluses, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
@@ -1331,16 +1331,6 @@ Reproduced 2026-12-11, screenshots-only, `--screenshots 3`:
 - a differently named source with two distorted videos of one stem — `9 out of 9` reported, 6 files on disk.
 
 Expected behaviour: the run detects a stem collision before writing anything, and colliding outputs get names that tell the videos apart.
-
----
-
-## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
-
-Found 2026-12-11 with the hard-targets-only budget: the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
-
-Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
-
-The search side of soft funding is settled by the spec `2026-12-20 budget-shifted-soft-targets`; the research is in `docs/research/2026-12-19 soft-target-funding.md`.
 
 ---
 

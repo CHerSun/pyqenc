@@ -109,49 +109,39 @@ NOTE: If you have multiple encoding strategies - those targets will not only aff
 
 A `~` prefix on a target's value (`vmaf-min:~92.7`) marks it **soft**: its bar
 may be missed by a fundable amount, while hard targets gate unconditionally.
-This exists for the skewed case — one metric structurally unreachable on some
-content (vmaf floors on dark or grainy scenes are the classic) used to drag
-those chunks' search all the way to the quality floor, parking a huge file
-next to its CRF 16–20 siblings.
+This exists for the skewed case: without it, one metric structurally
+unreachable on some content (vmaf floors on dark or grainy scenes are the
+classic) drags those chunks' search all the way to the quality floor, parking
+a huge file next to its CRF 16–20 siblings.
 
-A soft miss passes when two normalized numbers agree: its **cost**
-(`shortfall / comparison_range`, the worst soft miss) fits the **budget** —
-the smallest of the passing hard targets' surplus contributions, scaled by
-`encoding.funding_scale` and capped at `encoding.funding_max` (the scale
-applies first; the maximum is the absolute cap on the normalized budget, so
-it alone bounds how deep a funded miss can be — at the shipped 0.25, 4 VMAF
-points). A surplus contribution is the surplus over the smaller of the
-comparison range and the **leftover range** above the bar (`100 − bar`):
-near the metric maximum every point of surplus is expensive, and over the
-full range it would count for nothing. A passing soft target never adds to
-the budget, and no budget exists while any hard target fails. Funded
-attempts and winners are visible as `≈` states (a `fund` column in the
-winning-limiter distribution) with their deficits shown — they are not
-SUBOPTIMAL. Simulation over 913 recorded chunks (two sources) shaped the
-mechanism; live both-soft runs on dark content (2026-12-09) moved the budget
-aggregation from mean to min — the tightest passing hard target now gates
-the funding, repairing the vmaf-min floor while keeping roughly a third of
-chunks funded. Soft targets were then taken out of the budget (2026-12-11):
-with min or mean, a soft target that barely passes collapsed the budget and
-failed attempts that were better on every metric. Surpluses were then
-measured against the leftover range and the miss allowance dropped
-(2026-12-18): over the full comparison range a bar near the maximum left
-almost nothing to fund with — on the recorded attempts ultra~ funded 296
-attempts where low~ funded 579.
+A soft miss passes when its **cost** fits the **budget**. The cost is the
+miss over its comparison range. The budget is the passing targets' surpluses
+averaged over every target, scaled by `encoding.funding_scale` and capped at
+`encoding.funding_max` (the scale applies first; the maximum is the absolute
+cap on the normalized budget, so it alone bounds how deep a funded miss can
+be — at the shipped 0.25, 4 VMAF points). A surplus is measured over the
+smaller of the comparison range and the **leftover range** above the bar
+(`100 − bar`): near the metric maximum every point of surplus is expensive,
+and over the full range it would count for almost nothing. A target that
+misses yields nothing and still counts in the average, so the budget only
+shrinks as targets start to miss; a hard miss fails the attempt regardless.
+Hard and soft targets feed the budget alike, so a target set made of soft
+targets alone funds from the ones that pass. Funded attempts and winners are
+visible as `≈` states (a `fund` column in the winning-limiter distribution)
+with their deficits shown — they are not SUBOPTIMAL.
 
 The search judges a soft target as if it were hard, on its **shifted value**:
 the measured value plus the attempt's budget, in the metric's points. A
-shifted value reaches the bar exactly when the miss fits the budget, so the
-verdict, the crossing the walk interpolates and early acceptance all read one
-set of values and the walk keeps no rule of its own for soft targets. Early
-acceptance counts the distance to the *funding* edge: an attempt is accepted
-when the tightest target's shifted surplus is within its acceptance delta —
-for a funded soft target that is the leftover budget in its points — and a
-soft target that still passes on its measured value never accepts early
-while a budget exists. Until 2026-12-20 the walk accepted a soft miss within
-its acceptance delta of the bar and stopped up to 12 steps short of the
-cheapest passing quality; on a uniform grid of real attempts the shifted
-values land within one step on every chunk, with fewer attempts than under
+shifted value reaches the bar exactly when the miss's cost fits the budget,
+so the verdict, the crossing the walk interpolates and early acceptance all
+read one set of values and the walk keeps no rule of its own for soft
+targets. Early acceptance counts the distance to the *funding* edge: an
+attempt is accepted when the tightest target's shifted surplus is within its
+acceptance delta — for a funded soft target that is the leftover budget in
+its points — and a soft target that still passes on its measured value never
+accepts early while a budget exists. On a uniform grid of real attempts (one
+source, 116 chunks) the shifted values land within one granularity step of
+the best passing quality on every chunk, with fewer attempts than under
 all-hard targets.
 
 Shipped profiles are all-hard; each carries a `~` variant (`high~` and so on)
@@ -160,14 +150,9 @@ safe to type unquoted because a shell expands a tilde only at the start of a
 word. Softness is adjustable per target or per profile layer, in any
 composition.
 
-One limit follows from the rule: a target set with **no hard target** cannot
-fund anything. The budget is built from hard targets only, so with none it is
-empty and `~` has no effect — every soft target then behaves as a hard one.
-The shipped profiles all carry nine hard targets, so this bites a custom
-target set made of soft targets alone (`--targets "vmaf-min:~95"` is one).
-How to give such a set a budget without destabilizing the scoring again is an
-open question (TODO 199); the research is recorded in the [soft-target
-funding research logbook](research/2026-12-19%20soft-target-funding.md).
+A single soft target (`--targets "vmaf-min:~95"`) can never be funded: while
+it misses, nothing passes and the budget is zero, so a miss fails as it would
+on a hard target.
 
 ## Winning-limiter distribution
 

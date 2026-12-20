@@ -49,6 +49,11 @@ CRF floor for one unreachable stat) — not size reduction as such.
    *Superseded 2026-12-18 (user ruling): budget = min over passing hard
    targets of `surplus / min(comparison_range, metric max − bar)` — no 1.0
    cap; every soft miss is a cost.*
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets):
+   budget = mean over every target of the passing targets'
+   `surplus / min(comparison_range, metric max − bar)`, hard and soft targets
+   alike — a missing target yields nothing and still counts; each soft miss
+   must fit the budget on its own.*
 4. If a soft target's shortfall exceeds its allowance, the scorer shall
    treat the attempt as failing that target (structural miss, unfundable).
    *Removed 2026-12-18 (user ruling): no allowance — a soft miss is fundable
@@ -68,6 +73,9 @@ CRF floor for one unreachable stat) — not size reduction as such.
 8. The funding aggregations (budget kind, cost kind, budget scale) shall be
    module constants, adjustable without any user-facing config surface
    (developer experiments only).
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets): no
+   aggregation constant remains — the budget is the mean of Requirement 3 and
+   the cost is carried by the shifted values themselves.*
 9. The encoding phase shall mark funded attempts and winners with the
    approximate-indicator glyph (distinct from pass and miss) and shall count
    funded chunks as a third state in the winning-limiter distribution.

@@ -26,6 +26,11 @@ landing target with fewer attempts than today; it supersedes the search
 proposals of rounds one to three. Implemented the same day by
 `.kiro/specs/2026-12-20 budget-shifted-soft-targets`.
 
+Status (2026-12-20, round five): the budget of the production scorer — the
+fixed-denominator mean of round one, every passing target feeding it — ships
+with the shifted values in the same spec, which settles TODO 199. The knob
+values stay as shipped by the user's ruling.
+
 ## What is researched and why
 
 Three questions, all raised from production logs:
@@ -669,3 +674,77 @@ TODO 199 (all-soft sets).
 
 Open: the scale; one source and one fast preset; bitrate-based codecs are
 outside the landing target by the user's ruling.
+
+## Round five — the mean budget in the production scorer
+
+### What is researched and why
+
+The review of the implementing pull request (2026-12-20) set the scope: the
+purpose is to fix all-soft sets together with the search under soft targets,
+so the budget rule ships with the shifted values instead of staying the
+hard-targets-only minimum. The working terms *voucher* and *allowance* are
+retired with it — the rule has a budget, a cost and the shifted values. This
+round verifies the production scorer (the branch's `quality.py`, nothing
+injected) against the research walk of round four on three target sets.
+
+Expected outcome: the same paths, attempt counts and winners as the research
+walk on every chunk.
+
+### Method
+
+Reference: the research harness raises every soft target's value by the
+fixed-denominator mean budget by hand and feeds the pre-change search
+(0.52.0), every target hard — the walk of round four. Candidate: the
+production `QualitySearch` of the branch, fed the measured values and the
+soft targets. Same 116 ladders, shipped knobs 0.7 / 0.25.
+
+### H22 — The production scorer is the research rule
+
+- **Hypothesis.** Judging every target as hard on its shifted value inside
+  the scorer reproduces the research walk exactly, at any mix of soft
+  targets.
+- **Test.** The all-hard profile, the shipped soft profile and every target
+  of the profile soft.
+- **Result.** Confirmed: no mismatch in path, attempt count or winner on any
+  of the 348 walks.
+
+  | target set | attempts, mean / 99th / worst | within 1 step | on the best CRF | winners over the best | best passing size vs all-hard |
+  |---|---|---|---|---|---|
+  | all-hard, 11 hard | 3.68 / 6 / 7 (427) | 99.1 % | 93.0 % | +0.38 % | — |
+  | shipped soft profile, 2 soft of 11 | 3.65 / 5 / 5 (423) | 100 % | 99.1 % | +0.04 % | −15.6 % |
+  | every target soft, 11 soft | 4.02 / 5 / 5 (466) | 100 % | 100 % | +0.00 % | −39.0 % |
+
+  Winners under the shipped soft profile: 70 strict passes, 46 funded, no
+  miss; the one chunk that no attempt passes under all-hard is funded. Under
+  all soft: 4 strict, 112 funded. Sizes against all-hard on the 115 chunks
+  that have an all-hard pass.
+- **Reasoning.** The all-hard profile is the pre-change walk unchanged: with
+  no soft target no value is shifted and the budget is never read. The
+  all-soft set shows how permissive softness is once every target can fund
+  every other — a set like that is the user's explicit choice.
+
+### Unit level
+
+The properties added with the implementation: a set without a hard target
+judges like the same set with one; a passing soft target funds a missing one
+exactly while its cost fits the budget; and improving a measurement never
+flips a pass to a miss (round one's property, now over the mean rule with
+passing soft targets feeding it). A property the spec first listed — with a
+zero budget a soft target set walks exactly like the same targets marked hard
+— was dropped: the budget is zero only where nothing passes, so it has no
+instance that is both natural and informative (a lone soft target that barely
+passes does not walk like a hard one — its own surplus delays early
+acceptance).
+
+### Summary after round five
+
+Settled: the shifted values and the fixed-denominator mean budget ship
+together (spec `2026-12-20 budget-shifted-soft-targets`); TODO 198 and
+TODO 199 are closed by it.
+
+Open by the user's ruling (2026-12-20): the knob values. At the shipped
+0.7 / 0.25 the mean budget funds more than the hard-targets-only minimum did
+(−15.6 % against −12.1 % on this source); a scale of about 0.35 reproduces
+the earlier level. Also open: one source and one fast preset; the
+merged-output verdict under soft targets, where the whole-video soft bars
+end below target at merge level.

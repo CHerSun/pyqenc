@@ -32,15 +32,16 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   delta).
 - **leftover range** — the room from a target's bar up to the metric's
   maximum (`100 − bar`).
-- **voucher** — one passing hard target's normalized surplus — the unit of
-  funding: the surplus over the smaller of the comparison range and the
-  leftover range; a passing soft target yields none.
+- **budget** — what a soft miss may be paid from: the passing targets'
+  normalized surpluses — each the surplus over the smaller of the comparison
+  range and the leftover range — summed and divided by the number of targets,
+  scaled by `funding_scale` and capped at `funding_max`. A target that misses
+  yields nothing and still counts; hard and soft targets feed it alike.
+- **cost** — a soft miss's shortfall over its comparison range; the miss
+  passes exactly while its cost fits the budget. `funding_max` alone bounds
+  how deep a funded miss can be.
 - **funded pass** — an attempt or verdict that passes with soft misses paid
-  from the voucher budget; logged with the `≈` glyph, never a SUBOPTIMAL
-  escalation. **Budget** and **cost** are the two normalized numbers of the
-  funding decision (min of vouchers vs max of soft shortfalls, each
-  shortfall over its comparison range); `funding_max` alone bounds how deep
-  a funded miss can be.
+  from the budget; logged with the `≈` glyph, never a SUBOPTIMAL escalation.
 - **shifted value** — the value a soft target is judged on as if it were
   hard: its measured value plus the attempt's budget in the metric's points
   (`budget × comparison_range`); a hard target's shifted value is its
