@@ -153,7 +153,7 @@ target set made of soft targets alone (`--targets "vmaf-min:~95"` is one).
 How to give such a set a budget without destabilizing the scoring again is an
 open question; the research so far — a budget rule that keeps the verdict
 monotone and restores such sets, and a search change for walks under
-funding — is recorded in the [soft-target funding research logbook](soft-target-funding-research.md).
+funding — is recorded in the [soft-target funding research logbook](research/2026-12-19%20soft-target-funding.md).
 
 ## Winning-limiter distribution
 

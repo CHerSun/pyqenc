@@ -15,7 +15,7 @@ Read related docs if needed for the task.
 - Unpublished docs (not in main) — no history still.
 - Published docs (went into main) — could contain a short backwards reference.
 - Specs — are the history, the snapshot in time. New specs could override previous ones, but previous ones shouldn't be rewritten.
-- Research docs (logbooks) — should follow a schema: what we are researching and why, what is the expected outcome; after that a loop of hypothesis-its research/testing-reasoning, repeated until we exhaust search options or find a suitable solution; concise research summary.
+- Research docs (logbooks) — should follow a schema: what we are researching and why, what is the expected outcome; after that a loop of hypothesis-its research/testing-reasoning, repeated until we exhaust search options or find a suitable solution; concise research summary. They live under `docs/research/`, one file per research, named `YYYY-MM-DD <topic>.md` with the creation date — the convention of spec folders.
 - When something changes, the docs are checked against the actual state in the same change — the rule is in `.kiro/steering/agent-workflow.md` (Docs follow the change)
 
 ## Rules — `.kiro/steering/`
@@ -53,6 +53,7 @@ Local:
 - `glossary.md` — THE vocabulary registry (one term, one meaning, reused verbatim)
 - `architecture.md` — current architecture + design decisions (current state only; history lives in specs)
 - `quality-targeting.md`, `audio-processing.md`, `cli-reference.md` — domain guides
+- `research/<date> <topic>.md` — research logbooks: the measurements and reasoning behind a design decision, one per research
 - `.kiro/specs/<date> <name>/` — implemented specs: the historical record of every design ruling
 
 ## Work state
