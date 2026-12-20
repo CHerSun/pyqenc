@@ -681,7 +681,7 @@ class FundingPolicy(Model):
     beyond its YAML file.
 
     Attributes:
-        scale:   Budget multiplier applied to the aggregated vouchers.
+        scale:   Budget multiplier applied to the averaged passing surpluses.
         maximum: Absolute cap on the scaled budget, applied AFTER the scale.
     """
 

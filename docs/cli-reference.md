@@ -186,15 +186,14 @@ neither valid pairs nor a profile name fails listing the available profiles.
 A `~` prefix on a pair's value (`vmaf-min:~92.7`, also valid in
 `target_profiles` entries) marks the target **soft**: its bar may be missed by
 a fundable amount. Hard targets (no marker) gate unconditionally. A soft miss
-passes when its normalized shortfall (`shortfall / comparison_range`) does
-not exceed the funding budget — the smallest of the passing hard targets'
-surplus contributions (each the surplus over the smaller of
-`comparison_range` and the room up to 100 above the bar), scaled by
-`encoding.funding_scale`, then capped at `encoding.funding_max`; a passing
-soft target never adds to it. A target set with no hard target cannot fund —
-there `~` has no effect. Funded attempts and winners log with the `≈` glyph
-and appear as a `fund ≈` state in the winning-limiter distribution; unfunded
-misses behave as ordinary misses.
+passes when its cost — the miss over its `comparison_range` — fits the budget:
+the passing targets' surpluses (each the surplus over the smaller of
+`comparison_range` and the room up to 100 above the bar) averaged over every
+target, scaled by `encoding.funding_scale`, then capped at
+`encoding.funding_max`. Hard and soft targets feed the budget alike; a set of
+soft targets alone funds from the ones that pass. Funded attempts and winners
+log with the `≈` glyph and appear as a `fund ≈` state in the winning-limiter
+distribution; unfunded misses behave as ordinary misses.
 See [quality-targeting.md](quality-targeting.md) for the reasoning.
 
 ### Target profiles

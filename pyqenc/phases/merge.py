@@ -62,7 +62,7 @@ from pyqenc.phase import (
     Recovery,
     RecoveryError,
 )
-from pyqenc.phases.encoding import EncodingPhase, read_winner_sidecar
+from pyqenc.phases.encoding import EncodingPhase, WinnerTally, read_winner_sidecar
 from pyqenc.phases.extraction import ExtractionPhase
 from pyqenc.phases.job import JobPhase
 from pyqenc.phases.optimization import OptimizationPhase
@@ -71,6 +71,7 @@ from pyqenc.quality import QualitySearch, QualityVerdict
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MeasuredMetricsYaml,
+    MetricMap,
 )
 from pyqenc.stream_model import (
     DecimalYaml,
@@ -643,16 +644,34 @@ class MergePhase(Phase[MergePhaseResult]):
             return []
         return list(plan.targets)
 
-    def _live_verdict(self, metrics: MeasuredMetrics) -> QualityVerdict:
+    def _live_verdict(
+        self,
+        metrics:       MetricMap,
+        strategy_name: str,
+    ) -> QualityVerdict:
         """The live verdict against the verdict targets (Req 51).
 
-        Funding-aware: hard targets gate, funded soft misses pass (spec
-        2026-12-08 soft-target-funding). Fixed runs carry no verdict
-        reference — ``PASS`` with empty targets is the vacuous truth.
+        Hard targets are judged on the merged output's metrics. A soft target
+        below its bar is what soft targeting allows and fails the strategy
+        only when one of its winners missed its targets, as the encoding
+        phase tallied them. Funding itself is never applied here: it is
+        decided per attempt, and a whole-video statistic has no budget of its
+        own. Fixed runs carry no verdict reference — ``PASS`` with empty
+        targets is the vacuous truth.
+
+        Args:
+            metrics:       The merged output's metrics.
+            strategy_name: The merged strategy's display name.
+
+        Returns:
+            The verdict — ``PASS`` or ``MISS``.
         """
-        return QualitySearch.verdict(
-            metrics, self._verdict_targets(), self._deps[ProbePhase].plan.funding,
-        )
+        hard = [target for target in self._verdict_targets() if not target.soft]
+        funding = self._deps[ProbePhase].plan.funding
+        if QualitySearch.verdict(metrics, hard, funding) is QualityVerdict.MISS:
+            return QualityVerdict.MISS
+        tally = self._deps[EncodingPhase].tallies.get(strategy_name)
+        return QualityVerdict.MISS if tally is not None and tally.missed else QualityVerdict.PASS
 
     def _sidecar_builder(self) -> _SidecarBuilder:
         """The current run's acceptance inputs for per-file record checks."""
@@ -936,21 +955,24 @@ class MergePhase(Phase[MergePhaseResult]):
                         ),
                     )
 
-                    verdict     = self._live_verdict(metrics_dict)
+                    tally = self._deps[EncodingPhase].tallies.get(strategy_name)
                     frames_sym  = SUCCESS_SYMBOL_MINOR if frame_count_ok else FAILURE_SYMBOL_MINOR
                     frames_str  = str(frame_count) if frame_count is not None else "unknown"
-                    metrics_str = self._fmt_inline_metrics(metrics_dict)
+                    metrics_str = self._fmt_inline_metrics(
+                        metrics_dict, chunks_missed = tally is not None and bool(tally.missed),
+                    )
                     logger.info(
                         "%s Merged %s:  frames=%s %s%s",
                         SUCCESS_SYMBOL_MAJOR, strategy_name, frames_str, frames_sym,
                         f"  {metrics_str}" if metrics_str else "",
                     )
-                    if metrics_dict and verdict is QualityVerdict.MISS:
-                        self._log_missed_targets_warning(
+                    if metrics_dict:
+                        self._report_targets_state(
                             plan.targets,
                             fixed_quality = plan.fixed_quality,
                             strategy_name = strategy_name,
                             metrics_dict  = metrics_dict,
+                            tally         = tally,
                         )
 
                     final_rows.append(Artifact(
@@ -1258,19 +1280,25 @@ class MergePhase(Phase[MergePhaseResult]):
 
     def _fmt_inline_metrics(
         self,
-        metrics_dict: MeasuredMetrics,
+        metrics_dict:   MeasuredMetrics,
+        *,
+        chunks_missed:  bool,
     ) -> str:
         """Return a compact single-line metrics string for the completion log line.
 
         Search runs mark ``✔``/``✘`` per target (the configured targets are
-        the judging reference — available upfront). Fixed runs show the
-        comparison values WITHOUT verdicts: the merge anchor exists only
-        after the full-movie population completes (the test anchor's values
-        participate nowhere, Req 3.2) — the table is the fixed verdict
-        surface.
+        the judging reference — available upfront). A soft target below its
+        bar carries ``≈``, not ``✘``: funding is decided per chunk, and only
+        a strategy with a winner below its targets has truly missed it.
+        Fixed runs show the comparison values WITHOUT verdicts: the merge
+        anchor exists only after the full-movie population completes (the
+        test anchor's values participate nowhere, Req 3.2) — the table is the
+        fixed verdict surface.
 
         Args:
-            metrics_dict: The full measured set of the merged output.
+            metrics_dict:  The full measured set of the merged output.
+            chunks_missed: Whether any of the strategy's winners is below
+                           its targets.
 
         Returns:
             Space-separated metric readings, or empty string when nothing renders.
@@ -1287,25 +1315,32 @@ class MergePhase(Phase[MergePhaseResult]):
             value = metrics_dict.get(target.identity)
             if value is None:
                 continue
-            symbol = SUCCESS_SYMBOL_MINOR if value >= target.value else FAILURE_SYMBOL_MINOR
+            if value >= target.value:
+                symbol = SUCCESS_SYMBOL_MINOR
+            elif target.soft and not chunks_missed:
+                symbol = APPROXIMATE_INDICATOR_SYMBOL
+            else:
+                symbol = FAILURE_SYMBOL_MINOR
             parts.append(f"{target.identity.display_name()}={fmt_metric_value(value)} {symbol}")
         return "  ".join(parts)
 
-    def _log_missed_targets_warning(
+    def _report_targets_state(
         self,
         quality_targets: list[QualityTarget],
         *,
         fixed_quality:   bool,
         strategy_name:   str,
         metrics_dict:    MeasuredMetrics,
+        tally:           WinnerTally | None,
     ) -> None:
-        """Report every target this strategy missed, with wanted vs actual.
+        """State the merged strategy's outcome where the merge happened.
 
-        The completion line and the summary table stay neutral; this is the
-        single place a miss is escalated so the reason is immediately visible
-        where the merge happened.  Hard misses escalate to WARNING; soft
-        misses — the slack the target set asked for — are named at info with
-        their shortfall, and escalate only alongside a hard miss.
+        A miss escalates to WARNING: a hard target missed on the merged
+        output, or a chunk whose winner is below its targets (the encoding
+        phase's tally). A soft target below its bar with every winner meeting
+        its targets is what soft targeting allows — a note at info, never a
+        miss. A strategy that meets everything strictly says nothing: the
+        completion line and the summary table already carry it.
 
         Suppressed on fixed-quality runs: the config targets are search-tuned
         vocabulary and would read as all-miss noise at a fixed knob — the
@@ -1316,13 +1351,11 @@ class MergePhase(Phase[MergePhaseResult]):
             fixed_quality:   Whether the run fixes the quality knob.
             strategy_name:   The merged strategy.
             metrics_dict:    The full measured set of the merged output.
+            tally:           The strategy's winners by outcome, or ``None``
+                             when the encoding phase recorded none.
         """
         if fixed_quality:
             return
-        # Reached only on a MISS verdict (the caller's gate) — funded passes
-        # never get here.  A hard miss is broken delivery; a soft miss is the
-        # slack the user asked for, so it never escalates on its own — it is
-        # named at info with its shortfall and the unfunded state instead.
         missed:     list[str] = []
         soft_below: list[str] = []
         for target in quality_targets:
@@ -1340,15 +1373,24 @@ class MergePhase(Phase[MergePhaseResult]):
                     f"{target.identity.display_name()} = {fmt_metric_value(value)} "
                     f"(target {target.display_name()})"
                 )
-        if missed:
+
+        if missed or (tally is not None and tally.missed):
+            state = f"{strategy_name} missed quality targets"
+            if tally is not None and tally.missed:
+                state += f" — {tally.missed} of {tally.total} chunk(s) missed their targets"
+            below = missed + soft_below
             logger.warning(
-                "%s %s missed quality targets: %s",
-                WARNING_SYMBOL, strategy_name, ";  ".join(missed + soft_below),
+                "%s %s%s",
+                WARNING_SYMBOL, state, f": {';  '.join(below)}" if below else "",
             )
         elif soft_below:
+            by_funding = (
+                f"{tally.funded} of {tally.total} chunk(s) by soft-target funding; "
+                if tally is not None else ""
+            )
             logger.info(
-                "%s %s soft targets below bar (unfunded at merge level): %s",
-                APPROXIMATE_INDICATOR_SYMBOL, strategy_name, ";  ".join(soft_below),
+                "%s %s targets met — %smerged output below the soft bars: %s",
+                APPROXIMATE_INDICATOR_SYMBOL, strategy_name, by_funding, ";  ".join(soft_below),
             )
 
     def _render_merge_summary(self, summaries: list[StrategyRow], output_dir: Path) -> None:
@@ -1392,12 +1434,13 @@ class MergePhase(Phase[MergePhaseResult]):
                 # The measurement opt-out renders no verdict (nothing was
                 # measured); empty metrics under measurement ON stay a miss —
                 # the swallowed-measurement row (§132). The verdict is the
-                # funding-aware QualitySearch.verdict — the same single point
-                # of truth as every other consumer.
+                # live one: hard targets on the merged output, a missed
+                # winner from the encoding phase's tally — the same rules as
+                # the completion report.
                 verdict: bool | None = None
                 if plan.measure:
                     verdict = (
-                        QualitySearch.verdict(row.metrics, plan.targets, plan.funding)
+                        self._live_verdict(row.metrics, row.strategy)
                         is not QualityVerdict.MISS
                     )
                 marks[row.strategy] = Mark(verdict=verdict)

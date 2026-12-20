@@ -19,25 +19,33 @@ chunking:
 
 encoding:
   # Soft targets: a target written with ~ (e.g. "vmaf-min:~92.7") may miss its bar when the
-  # passing hard targets' surpluses pay for the miss. A passing soft target never adds to the
-  # budget; with no soft targets none of this applies.
+  # passing targets' surpluses pay for the miss — hard and soft targets alike. A set of soft
+  # targets alone funds from the ones that pass. With no soft targets none of this applies.
   #
   # Meaningful range — the span that gives the metrics one relative scale (comparison_range in
   # the docs): VMAF=16.0, PSNR=20.0, SSIM=5.0, VIF=21.0. One whole range counts as 1.0.
   #
-  # - every passing hard target: surplus / its divisor — the meaningful range, or the leftover
+  # - every passing target: surplus / its divisor — the meaningful range, or the leftover
   #   range up to the metric's maximum of 100 when that is smaller (near the maximum every
-  #   point of surplus is expensive, and over the full range it would count for nothing)
-  # - budget = the smallest of them × funding_scale, capped at funding_max
-  # - every soft miss: miss / its meaningful range — the worst one must fit the budget
+  #   point of surplus is expensive, and over the full range it would count for almost nothing)
+  # - budget = (the sum over the passing targets / the number of targets) × funding_scale,
+  #   capped at funding_max; a target that misses yields nothing and still counts
+  # - every soft miss: miss / its meaningful range — each one must fit the budget
+  # - the search judges a soft target as if it were hard, on its measured value plus the
+  #   budget in the metric's points: a miss that fits the budget passes, and the walk
+  #   follows that value to the funding edge
   #
-  # EXAMPLE with the defaults: psnr-med target 45, measured 53 — surplus 8 dB, 8 / 20 = 0.4,
-  # the smallest among the passing hard targets: budget = min(0.4 × 0.7, 0.25) = 0.25.
-  # vmaf-min:~92 target, measured 90 — miss 2, 2 / 16 = 0.125 ≤ 0.25: funded.
+  # EXAMPLE with the defaults, two targets: psnr-med target 45, measured 53 — surplus 8 dB,
+  # 8 / 20 = 0.4. vmaf-min:~92 soft target, measured 91 — miss 1, 1 / 16 = 0.0625.
+  # Budget = min(0.4 / 2 × 0.35, 0.25) = 0.07, and 0.0625 fits: funded (a 2-point miss,
+  # 0.125, would not).
   # ssim-med target 98.5, measured 99.6 — surplus 1.1 over the 1.5 points of leftover range
   # = 0.73 (0.22 over the whole 5-point range).
   # In metric points funding_max 0.25 is 4 VMAF, 5 dB PSNR, 1.25 SSIM or 5.25 VIF.
-  funding_scale: 0.7
+  #
+  # funding_scale decides how deep funding goes (how far a soft miss may sit under its bar);
+  # the search's attempts and its landing barely depend on it.
+  funding_scale: 0.35
   funding_max: 0.25
   # Quality targets come as named bundles — target profiles. --targets accepts
   # a profile name (e.g. 'high') or raw "metric-statistic:value" pairs

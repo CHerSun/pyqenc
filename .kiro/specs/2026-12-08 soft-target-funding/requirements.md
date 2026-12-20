@@ -49,6 +49,11 @@ CRF floor for one unreachable stat) — not size reduction as such.
    *Superseded 2026-12-18 (user ruling): budget = min over passing hard
    targets of `surplus / min(comparison_range, metric max − bar)` — no 1.0
    cap; every soft miss is a cost.*
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets):
+   budget = mean over every target of the passing targets'
+   `surplus / min(comparison_range, metric max − bar)`, hard and soft targets
+   alike — a missing target yields nothing and still counts; each soft miss
+   must fit the budget on its own.*
 4. If a soft target's shortfall exceeds its allowance, the scorer shall
    treat the attempt as failing that target (structural miss, unfundable).
    *Removed 2026-12-18 (user ruling): no allowance — a soft miss is fundable
@@ -58,15 +63,29 @@ CRF floor for one unreachable stat) — not size reduction as such.
 6. The scorer shall return `0.0` (early acceptance) when every target is
    within its `acceptance_delta` of its bar on its allowed side — surplus
    for passing targets, shortfall for soft missing targets.
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets): the
+   tightest target's SHIFTED surplus — a soft target's measured value plus
+   the attempt's budget in the metric's points — so a funded miss is
+   accepted by its distance to the funding edge, not to its bar. The score
+   values of Requirement 3 change with it; the verdict does not.*
 7. When no target is soft, the scorer shall reproduce the pre-funding score
    values exactly (all-hard compatibility).
 8. The funding aggregations (budget kind, cost kind, budget scale) shall be
    module constants, adjustable without any user-facing config surface
    (developer experiments only).
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets): no
+   aggregation constant remains — the budget is the mean of Requirement 3 and
+   the cost is carried by the shifted values themselves.*
 9. The encoding phase shall mark funded attempts and winners with the
    approximate-indicator glyph (distinct from pass and miss) and shall count
    funded chunks as a third state in the winning-limiter distribution.
 10. The merge phase shall apply the funding verdict to live merged-output
     verdicts; funded misses shall not raise the missed-targets warning,
     while unfunded and beyond-allowance misses shall.
+    *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets,
+    Requirement 8): the merge phase applies no funding verdict to a merged
+    output — funding is decided per attempt. Hard targets are judged on the
+    merged output; a soft target below its bar fails a strategy only when
+    one of its winners is below its targets, which the encoding phase's
+    result counts per strategy.*
 11. A funded winner's sidecar shall record `targets_met: true`.

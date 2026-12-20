@@ -1908,6 +1908,47 @@ def _scan_winner_sidecars(
     return _WinnerScan(summaries=summaries, frames_known=frames_known, frames=frames)
 
 
+@dataclass(frozen=True)
+class WinnerTally:
+    """One strategy's winners by outcome: the encoding phase's record of how
+    its chunks ended, for the phases that report on the output.
+
+    Attributes:
+        passed: Winners meeting every target strictly.
+        funded: Winners meeting their targets only through soft-target funding.
+        missed: Winners below their targets — the search ended without a pass.
+    """
+
+    passed: int = 0
+    funded: int = 0
+    missed: int = 0
+
+    @property
+    def total(self) -> int:
+        """Winners counted."""
+        return self.passed + self.funded + self.missed
+
+
+def _winner_tallies(summaries: list[LimiterSummary] | None) -> dict[str, WinnerTally]:
+    """Fold the winning-limiter summaries into one winner tally per strategy.
+
+    Args:
+        summaries: The per-strategy limiter summaries, or ``None`` when there
+            is nothing to show.
+
+    Returns:
+        Strategy display name → its winners by outcome.
+    """
+    return {
+        group.strategy: WinnerTally(
+            passed = sum(row.passed for row in group.rows),
+            funded = sum(row.funded for row in group.rows),
+            missed = sum(row.missed for row in group.rows),
+        )
+        for group in summaries or []
+    }
+
+
 # ---------------------------------------------------------------------------
 # EncodingPhase — Phase object
 # ---------------------------------------------------------------------------
@@ -1919,6 +1960,8 @@ class EncodingPhaseResult(PhaseResult):
     Attributes:
         winners:        The winning attempts — one ``Artifact[EncodedChunk]``
                         per (chunk, selected strategy); consumed by Merge.
+        tallies:        Strategy display name → its winners by outcome;
+                        empty when the run measures no attempts.
         quality_labels: Strategy display name -> quality label (settings —
                         consumed by Merge to label plots).
         presentation_anchor: The fixed-mode presentation anchor's display
@@ -1929,6 +1972,7 @@ class EncodingPhaseResult(PhaseResult):
     """
 
     winners:             list[Artifact[EncodedChunk]] = field(default_factory=list)
+    tallies:             dict[str, WinnerTally]        = field(default_factory=dict)
     quality_labels:      dict[str, str]               = field(default_factory=dict)
     presentation_anchor: str | None                   = None
 
@@ -2230,7 +2274,8 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         Mirrors ``OptimizationPhase``: the winning-limiter table is shown from
         the stash loaded during recovery, and the persisted winners frame
         totals are re-asserted against the probe's frame count — no
-        winner-sidecar reads on the fast path.  Freshness of both is
+        winner-sidecar reads on the fast path.  The result carries the
+        winners by outcome from the same stash.  Freshness of both is
         guaranteed by the pending gate: any invalidated pair routes the run
         through the processing path, which rebuilds and re-saves them.
 
@@ -2249,6 +2294,9 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         else:
             logger.debug("No persisted limiter summary — table skipped on reused run")
         self._reassert_frame_preservation(self._persisted)
+        result.tallies = _winner_tallies(
+            self._persisted.summary if self._persisted is not None else None
+        )
         return result
 
     def _reassert_frame_preservation(self, persisted: EncodingSidecar | None) -> None:
@@ -2285,17 +2333,20 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         artifacts: list[Artifact[EncodedChunk]],
         message:   str,
         presentation_anchor: str | None = None,
+        tallies:   dict[str, WinnerTally] | None = None,
     ) -> EncodingPhaseResult:
         """Assemble an ``EncodingPhaseResult`` from the pair rows.
 
         Args:
-        outcome:   The phase outcome.
+            outcome:   The phase outcome.
             artifacts: The wanted pair rows (the winners field takes the
                        complete ones).
             message:   Human-readable summary — on ``FAILED``, the error
                        description (count plus identifiers).
             presentation_anchor: The elected presentation anchor (execute
                        path only).
+            tallies:   The winners by outcome per strategy (execute and reuse
+                       paths).
 
         Returns:
             The populated result.
@@ -2307,6 +2358,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
                 r for r in artifacts
                 if isinstance(r.payload, EncodedChunk) and r.state == ArtifactState.COMPLETE
             ],
+            tallies             = dict(tallies or {}),
             quality_labels      = dict(self.quality_labels),
             presentation_anchor = presentation_anchor,
         )
@@ -2554,10 +2606,8 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         # sits below the targets (the limiter table's miss tallies). Fixed
         # runs never qualify — their anchor-target misses are a matter of
         # fact about an approximate anchor, not unmet user targets.
-        summaries      = scan.summaries if scan is not None else None
-        missed_winners = sum(
-            row.missed for group in (summaries or []) for row in group.rows
-        )
+        tallies        = _winner_tallies(scan.summaries if scan is not None else None)
+        missed_winners = sum(tally.missed for tally in tallies.values())
         search_mode    = not probe_result.plan.fixed_quality
         if enc_result.encoded_count > 0:
             outcome = (
@@ -2573,6 +2623,7 @@ class EncodingPhase(Phase[EncodingPhaseResult]):
         return self._make_result(
             outcome, winners, detail,
             presentation_anchor=presentation_anchor,
+            tallies=tallies,
         )
 
     def _resolve_presentation_anchor(

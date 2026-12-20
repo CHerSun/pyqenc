@@ -26,6 +26,10 @@ vmaf softness (user's config edit, not part of this implementation).
 2. The scorer shall compute the funding budget as
    `min(aggregated_vouchers × funding_scale, funding_max)` — the scale
    applies to the aggregation first, the maximum caps the scaled value.
+   *Superseded in part 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets):
+   the aggregation is the mean over every target of the passing targets'
+   normalized surpluses, hard and soft targets alike; the scale and the
+   maximum keep their order.*
 3. The values shall reach the scorer only through the encoding plan's
    funding policy; no phase shall read the raw config keys downstream of
    plan building.

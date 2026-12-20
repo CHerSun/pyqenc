@@ -870,11 +870,11 @@ class TestScoreAttemptFunding:
 
     Bug guarded: a chunk whose single metric cannot reach its bar dragged
     the walk to the quality floor with no pass anywhere. Funding lets a
-    soft miss pass on the strength of the hard targets' surpluses — while
+    soft miss pass on the strength of the passing targets' surpluses — while
     never funding a hard miss or a miss the budget cannot cover.
 
-    Validates: spec 2026-12-08 soft-target-funding, Req 3-6 (Req 3-4 as
-    superseded 2026-12-18).
+    Validates: spec 2026-12-08 soft-target-funding, Req 5-6; Req 3-4 as
+    superseded by spec 2026-12-20 budget-shifted-soft-targets.
     """
 
     TARGETS: ClassVar[list[QualityTarget]] = [
@@ -883,26 +883,31 @@ class TestScoreAttemptFunding:
     ]
 
     def test_funded_soft_miss_returns_positive(self):
-        """ssim surplus 1.0 over a bar with 1.5 points of room (voucher 0.667)
+        """ssim surplus 1.0 over a bar with 1.5 points of room (0.667),
+        averaged over the two targets: a budget of 0.333 (5.3 VMAF points)
         funds a 1.4-point vmaf-min miss (cost 0.0875)."""
         score = _score_attempt(_tm(vmaf_min=91.3, ssim_median=99.5), self.TARGETS, FUNDING)
         assert score > 0.0
 
-    def test_soft_miss_within_acceptance_delta_returns_zero(self):
-        """A noise-scale (0.1 <= vmaf delta 0.15) funded miss is early-accepted."""
+    def test_funded_miss_near_its_bar_is_not_early_accepted(self):
+        """A 0.1-point funded vmaf-min miss (within the 0.15 delta of its bar)
+        is not at the edge of the funded region: the budget of 0.333 leaves
+        5.2 VMAF points, so the search goes on (spec 2026-12-20
+        budget-shifted-soft-targets, Req 4)."""
         score = _score_attempt(_tm(vmaf_min=92.6, ssim_median=99.5), self.TARGETS, FUNDING)
-        assert score == 0.0
+        assert score > 0.0
 
     def test_soft_miss_deeper_than_the_budget_returns_negative(self):
-        """A 12.7-point vmaf-min miss (cost 0.79) is past the 0.667 budget."""
+        """A 12.7-point vmaf-min miss (cost 0.79) is past the 0.333 budget."""
         assert _score_attempt(_tm(vmaf_min=80.0, ssim_median=99.5), self.TARGETS, FUNDING) < 0.0
 
-    def test_hard_miss_returns_negative_despite_rich_vouchers(self):
+    def test_hard_miss_returns_negative_despite_a_rich_surplus(self):
         """No budget applies while any hard target misses (Req 5)."""
         assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.0), self.TARGETS, FUNDING) < 0.0
 
     def test_unfunded_soft_miss_returns_negative(self):
-        """A thin voucher (ssim 98.6 -> 0.067) cannot cover the 0.0875 cost."""
+        """A thin surplus (ssim 98.6 -> 0.067, 0.033 after the average over
+        the two targets) cannot cover the 0.0875 cost."""
         assert _score_attempt(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS, FUNDING) < 0.0
 
     def test_search_elects_funded_attempt_as_met(self):
@@ -921,6 +926,95 @@ class TestScoreAttemptFunding:
         """Funding does not relax the full-key contract."""
         with pytest.raises(ValueError, match="vmaf-min"):
             _score_attempt(_tm(ssim_median=99.5), self.TARGETS, FUNDING)
+
+
+class TestShiftedSoftTargets:
+    """Soft targets judged as hard on budget-shifted values (spec 2026-12-20
+    budget-shifted-soft-targets).
+
+    Bug guarded: under soft targets the walk stopped 1 to 12 granularity
+    steps short of the cheapest passing quality. Early acceptance counted a
+    soft miss by its distance to the bar instead of to the funding edge, and
+    a soft target already missing at the passing attempt gave the bracket no
+    crossing to interpolate.
+
+    Validates: spec 2026-12-20 budget-shifted-soft-targets, Req 1-5.
+    """
+
+    # ssim-med: delta 0.07 over a 5-point range, 1.5 points of room above the
+    # bar. vmaf-min: delta 0.15 over a 16-point range.
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+    POLICY: ClassVar[FundingPolicy] = FundingPolicy(scale=0.7, maximum=0.25)
+    VMAF_MIN = MetricStatKey.parse("vmaf-min")
+
+    def _search(self) -> QualitySearch:
+        return QualitySearch(
+            quality_better=Decimal("2.0"),
+            quality_worse=Decimal("30.0"),
+            quality_targets=self.TARGETS,
+            granularity=Decimal("0.5"),
+            funding=self.POLICY,
+        )
+
+    def test_bracket_steps_to_the_shifted_crossing_of_a_funded_target(self):
+        """The passing attempt is funded and the failing one fails a hard
+        target: the next point is the crossing of the soft target's SHIFTED
+        value. At CRF 10 the ssim surplus of 1.0 over the 1.5 points of room
+        gives a budget of 0.233 (3.73 VMAF points); vmaf-min 90.97 misses by
+        1.73, so 2.0 points of shifted surplus remain against 7.7 missing at
+        CRF 18 — a crossing at 11.65, the grid point 11.5 (Req 3.2)."""
+        search = self._search()
+        search.record(Decimal("18.0"), _tm(vmaf_min=85.0, ssim_median=97.0))
+        nxt = search.record(Decimal("10.0"), _tm(vmaf_min=90.97, ssim_median=99.5))
+        assert nxt == Decimal("11.5")
+
+    def test_attempt_at_the_funding_edge_is_early_accepted(self):
+        """An ssim surplus of 1.0 (0.667), averaged over the two targets and
+        scaled by 0.7, gives a budget of 0.233 (3.73 VMAF points); a 3.6-point
+        vmaf-min miss leaves 0.13 of shifted surplus, inside the delta: the
+        attempt is accepted and the search ends. The miss is far from its
+        bar — only the distance to the funding edge counts (Req 4.1)."""
+        metrics = _tm(vmaf_min=89.1, ssim_median=99.5)
+        search = self._search()
+        assert search.record(Decimal("18.0"), metrics) is None
+        assert search.best_targets_met is True
+        assert QualitySearch.verdict(metrics, self.TARGETS, self.POLICY) is QualityVerdict.FUNDED
+
+    def test_funded_miss_near_its_bar_does_not_end_the_search(self):
+        """A 0.1-point funded miss sits at the expensive end of the funded
+        region, 3.6 shifted points from its edge: no early acceptance
+        (Req 4.1)."""
+        search = self._search()
+        nxt = search.record(Decimal("18.0"), _tm(vmaf_min=92.6, ssim_median=99.5))
+        assert nxt is not None
+        assert search.best_targets_met is True
+
+    def test_strictly_passing_soft_target_does_not_end_the_search(self):
+        """A soft target 0.1 above its bar (inside its delta) has the whole
+        budget added to its surplus and no hard target is within its delta:
+        the search goes on — its first misses are still funded, so no edge is
+        near (Req 4.2)."""
+        search = self._search()
+        assert search.record(Decimal("18.0"), _tm(vmaf_min=92.8, ssim_median=99.5)) is not None
+
+    def test_hard_target_within_its_delta_still_accepts_early(self):
+        """Hard targets keep the pure delta: a passing hard target 0.05 above
+        its bar (delta 0.07) ends the search although the soft target passes
+        with room to spare (Req 4.1)."""
+        search = self._search()
+        assert search.record(Decimal("18.0"), _tm(vmaf_min=95.0, ssim_median=98.55)) is None
+
+    def test_winner_reports_measured_metrics(self):
+        """The winner's metrics are the measured ones, not the shifted values
+        the search judged on (Req 3.3)."""
+        search = self._search()
+        search.record(Decimal("18.0"), _tm(vmaf_min=89.1, ssim_median=99.5))
+        assert search.best_targets_met is True
+        assert search.best_metrics is not None
+        assert search.best_metrics[self.VMAF_MIN] == 89.1
 
 
 class TestVerdictTaxonomy:
@@ -952,7 +1046,7 @@ class TestVerdictTaxonomy:
         )
 
     def test_unfunded_soft_miss_is_miss(self):
-        """A miss the voucher budget cannot cover reports MISS."""
+        """A miss the budget cannot cover reports MISS."""
         assert (
             QualitySearch.verdict(_tm(vmaf_min=91.3, ssim_median=98.6), self.TARGETS, FUNDING)
             is QualityVerdict.MISS
@@ -970,15 +1064,16 @@ class TestVerdictTaxonomy:
         assert QualitySearch.verdict(_tm(), [], FUNDING) is QualityVerdict.PASS
 
 class TestFundingSurplusSpan:
-    """What a passing hard target's surplus is measured against.
+    """What a passing target's surplus is measured against.
 
     Bug guarded: the surplus was divided by the whole comparison range, so a
     bar near the metric maximum — where every point of surplus is expensive —
-    produced a near-zero voucher and soft misses on high profiles were almost
-    never funded.
+    produced a near-zero budget share and soft misses on high profiles were
+    almost never funded.
 
-    Validates: spec 2026-12-08 soft-target-funding, Req 3-4 as superseded
-    2026-12-18 (surplus over the room above the bar; no miss allowance).
+    Validates: spec 2026-12-08 soft-target-funding, Req 3-4 as superseded by
+    spec 2026-12-20 budget-shifted-soft-targets (surplus over the room above
+    the bar, averaged over every target).
     """
 
     @staticmethod
@@ -986,28 +1081,31 @@ class TestFundingSurplusSpan:
         return [QualityTarget.parse(f"ssim-med:{ssim_bar}"), QualityTarget.parse("vmaf-min:~92.7")]
 
     def test_the_same_surplus_funds_more_above_a_high_bar(self):
-        """ssim +1.0 with 1.5 points of room (voucher 0.667) funds an 8-point
-        vmaf-min miss; the same +1.0 over a bar with the whole 5-point range
-        left (voucher 0.2) does not."""
-        high_bar = _tm(ssim_median=99.5, vmaf_min=84.7)     # 98.5 + 1.0
-        low_bar  = _tm(ssim_median=91.0, vmaf_min=84.7)     # 90.0 + 1.0
+        """ssim +1.0 with 1.5 points of room (0.667; 0.333 averaged over the
+        two targets = 5.3 VMAF points) funds a 4-point vmaf-min miss; the same
+        +1.0 over a bar with the whole 5-point range left (0.2; 0.1 = 1.6
+        points) does not."""
+        high_bar = _tm(ssim_median=99.5, vmaf_min=88.7)     # 98.5 + 1.0
+        low_bar  = _tm(ssim_median=91.0, vmaf_min=88.7)     # 90.0 + 1.0
         assert QualitySearch.verdict(high_bar, self._targets("98.5"), FUNDING) is QualityVerdict.FUNDED
         assert QualitySearch.verdict(low_bar, self._targets("90.0"), FUNDING) is QualityVerdict.MISS
 
     def test_a_surplus_is_not_capped_at_one_range(self):
-        """psnr-min +30 dB = 1.5 ranges: at scale 0.5 the budget is 0.75, not
-        0.5, and covers a 9.6-point vmaf-min miss (cost 0.6)."""
+        """psnr-min +30 dB = 1.5 ranges: averaged over the two targets at
+        scale 1.0 the budget is 0.75, not 0.5, and covers a 9.6-point vmaf-min
+        miss (cost 0.6)."""
         targets = [
             QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=40.0),
             QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=92.7, soft=True),
         ]
         measured = _tm(psnr_min=70.0, vmaf_min=83.1)
-        policy   = FundingPolicy(scale=0.5, maximum=1.0)
+        policy   = FundingPolicy(scale=1.0, maximum=1.0)
         assert QualitySearch.verdict(measured, targets, policy) is QualityVerdict.FUNDED
 
     def test_a_bar_at_the_metric_maximum_funds_nothing(self):
         """Nothing can sit above a bar at the metric maximum: the span is zero,
-        the voucher is zero, and any soft miss stays a miss (no division)."""
+        the surplus share is zero, and any soft miss stays a miss (no
+        division)."""
         targets  = [QualityTarget.parse("ssim-med:100.0"), QualityTarget.parse("vmaf-min:~92.7")]
         measured = _tm(ssim_median=100.0, vmaf_min=91.3)
         assert QualitySearch.verdict(measured, targets, FUNDING) is QualityVerdict.MISS
@@ -1020,9 +1118,10 @@ class TestFundingPolicyOrder:
         QualityTarget(identity=MetricStatKey.parse("psnr-min"), value=40.0),
         QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0, soft=True),
     ]
-    METRICS: ClassVar[TargetedMetrics] = _tm(psnr_min=44.0, vmaf_min=92.6)
-    # Voucher: psnr-min +4/20 = 0.200 (the min — the only passing target).
-    # Cost:    vmaf-min -2.4/16 = 0.150.
+    METRICS: ClassVar[TargetedMetrics] = _tm(psnr_min=54.0, vmaf_min=91.8)
+    # Budget base: psnr-min +14/20 = 0.700, averaged over the two targets =
+    # 0.350 (the soft target misses and yields nothing).
+    # Cost:         vmaf-min -3.2/16 = 0.200.
 
     def _score(self, scale: float, maximum: float) -> float:
         return _score_attempt(
@@ -1030,19 +1129,85 @@ class TestFundingPolicyOrder:
         )
 
     def test_identity_policy_funds_the_miss(self) -> None:
-        """Scale 1.0, max 1.0: budget 0.200 >= cost 0.150 -> positive."""
+        """Scale 1.0, max 1.0: budget 0.350 >= cost 0.200 -> positive."""
         assert self._score(1.0, 1.0) > 0.0
 
     def test_scale_shrinks_the_budget(self) -> None:
-        """Scale 0.5 halves the aggregation: budget 0.100 < cost -> negative."""
+        """Scale 0.5 halves the budget base: budget 0.175 < cost -> negative."""
         assert self._score(0.5, 1.0) < 0.0
 
     def test_maximum_caps_regardless_of_scale(self) -> None:
-        """A rich scaled budget still cannot exceed the absolute cap: 0.2 * 2
-        = 0.4 clamps to 0.05 < cost -> negative."""
+        """A rich scaled budget still cannot exceed the absolute cap: 0.35 * 2
+        = 0.7 clamps to 0.05 < cost -> negative."""
         assert self._score(2.0, 0.05) < 0.0
 
     def test_maximum_applies_after_scale(self) -> None:
-        """Cap 0.25 over a scaled 0.4 keeps 0.25 >= cost -> positive; the
-        pre-scale aggregation (0.200) would have failed the same cost."""
+        """Cap 0.25 over a scaled 0.7 keeps 0.25 >= cost -> positive."""
         assert self._score(2.0, 0.25) > 0.0
+
+
+class TestAllSoftTargetSet:
+    """A target set made of soft targets alone funds (spec 2026-12-20
+    budget-shifted-soft-targets, Req 1.2).
+
+    Bug guarded: only hard targets fed the budget, so a set without a hard
+    target never funded and a single soft miss dragged the walk to the
+    quality floor.
+
+    Validates: spec 2026-12-20 budget-shifted-soft-targets, Req 1.2.
+    """
+
+    # Every surplus is averaged over the two targets.
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:~98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+
+    def test_a_passing_soft_target_funds_a_missing_one(self):
+        """ssim-med 99.5 passes with a surplus of 1.0 over 1.5 points of room
+        (0.667): the budget is 0.333 (5.3 VMAF points) and funds a 1.4-point
+        vmaf-min miss."""
+        assert (
+            QualitySearch.verdict(_tm(ssim_median=99.5, vmaf_min=91.3), self.TARGETS, FUNDING)
+            is QualityVerdict.FUNDED
+        )
+
+    def test_every_target_passing_strictly_is_a_pass(self):
+        """With both soft targets above their bars the verdict is the strict pass."""
+        assert (
+            QualitySearch.verdict(_tm(ssim_median=99.5, vmaf_min=95.0), self.TARGETS, FUNDING)
+            is QualityVerdict.PASS
+        )
+
+    def test_no_target_passing_leaves_nothing_to_fund(self):
+        """Every target missing means no surplus at all: the budget is zero
+        and both misses stay misses."""
+        assert (
+            QualitySearch.verdict(_tm(ssim_median=98.0, vmaf_min=91.3), self.TARGETS, FUNDING)
+            is QualityVerdict.MISS
+        )
+
+    def test_a_missing_target_keeps_its_share_of_the_average(self):
+        """The average runs over every target, passing or not: the ssim
+        surplus of 1.0 (0.667) funds a 4-point vmaf-min miss in a two-target
+        set (budget 0.333 = 5.3 points), but not once a third target misses
+        (budget 0.222 = 3.6 points)."""
+        two   = _tm(ssim_median=99.5, vmaf_min=88.7, psnr_min=30.0)
+        three = [*self.TARGETS, QualityTarget.parse("psnr-min:~40.0")]
+        assert (
+            QualitySearch.verdict(two, self.TARGETS, FUNDING) is QualityVerdict.FUNDED
+        )
+        assert QualitySearch.verdict(two, three, FUNDING) is QualityVerdict.MISS
+
+    def test_search_elects_the_funded_attempt_as_met(self):
+        """The walk judges the funded attempt as met: it elects a winner
+        reporting targets met (public walk)."""
+        search = QualitySearch(
+            quality_better=Decimal("6.0"),
+            quality_worse=Decimal("30.0"),
+            quality_targets=self.TARGETS,
+            granularity=Decimal("0.5"),
+            funding=FUNDING,
+        )
+        search.record(Decimal("18.0"), _tm(ssim_median=99.5, vmaf_min=91.3))
+        assert search.best_targets_met is True

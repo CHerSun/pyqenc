@@ -358,7 +358,9 @@ A crossing is where a target's straight line through two attempts reaches the ta
 
 The search is done when a passing and a failing attempt are adjacent (the exact boundary), when an endpoint itself has the result that leaves nothing to search, or when no untried grid point is reachable. The winner is the early-accepted attempt; otherwise the passing attempt with the smallest score, among equals the one nearest the worse endpoint; otherwise the best failing attempt, reported with `targets_met: false`.
 
-The measurements behind every choice of the rule are recorded in the [quality search research logbook](quality-search-research.md); those behind the funding rule and the search under soft targets, in the [soft-target funding research logbook](soft-target-funding-research.md).
+A soft target is judged as if it were hard, on its **shifted value**: its measured value plus the attempt's budget in the metric's points. The scorer builds the shifted values once per attempt; the search keeps them beside the measured metrics of the attempt and computes every crossing on them, so the end of the funded region is an ordinary crossing. Early acceptance counts the tightest shifted surplus. Reports, sidecars and the verdict taxonomy keep measured values (spec 2026-12-20 budget-shifted-soft-targets).
+
+The measurements behind every choice of the rule are recorded in the [quality search research logbook](research/2026-12-05%20quality-search.md); those behind the funding rule and the search under soft targets, in the [soft-target funding research logbook](research/2026-12-19%20soft-target-funding.md).
 
 The protocol:
 
@@ -442,7 +444,10 @@ row shape, one renderer, identical mechanics (`pyqenc/summary_tables.py`).
   full-movie rows at merge. The test anchor's identity flows to merge for
   the anchor-audit line only; its values participate nowhere there.
 - **Marks**: selection-only `◀` at optimization; `◀` smallest output plus
-  live `✔`/`✘` verdicts (search only) at merge — all derived at render.
+  live `✔`/`✘` verdicts (search only) at merge — all derived at render. The
+  merge verdict judges the hard targets on the merged output and fails a
+  strategy with a winner below its targets (the encoding phase's per-strategy
+  winner tally); a soft target below its bar under funding is no miss.
 - **Mechanics**: processing runs aggregate facts into rows and persist;
   fast-exit runs load the rows and re-render byte-identically (no output
   re-stat, no recomputation).

@@ -246,9 +246,9 @@ class EncodingConfig(Model):
                                 output resolution (``--scale``); the target
                                 itself is per-run CLI intent with no config
                                 home.
-        funding_scale:          Soft-target budget multiplier — the aggregated
-                                voucher budget is scaled by this before the
-                                cap.
+        funding_scale:          Soft-target budget multiplier — the passing
+                                targets' averaged surpluses are scaled by this
+                                before the cap.
         funding_max:            The absolute cap on the (scaled) normalized
                                 funding budget.
     """

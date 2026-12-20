@@ -178,7 +178,7 @@ Real-data observation (2026-10-03 smoke test, `-q 18` over h264 + three h265 pro
 
 **Status note (2026-10-05, post-config-resolution):** the config layer is swept — raw strings survive only as the YAML parse form; resolved state is objects (`EncodingPlan` on `ProbePhaseResult`; doctrine in coding-standards.md). The sweep remains open for the rest of the codebase.
 
-**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (vouchers, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
+**Status note (2026-12-11, after the metric-stat naming collapse):** the quality hierarchy is swept — pairs and targets travel as `MetricStatKey` / `QualityTarget` end to end (funding surpluses, limiter tallies, sidecar fields in memory); a str survives only as sidecar text, parsed at load.
 
 **Status note (2026-12-11, after the file-name parsing cleanup):** the reverse-parsers are gone — `parse_chunk_id` and its pattern are deleted, folder names are matched by `safe_name()`; no code derives an identity from a file name. A file stem used only as a label or to name a sibling file is not parsing (user ruling): the measurer's bar and plot titles are the measured file's own name.
 
@@ -1334,49 +1334,6 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 ---
 
-## 198. Decouple attempt scoring from the search — needs thinking
-
-Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry, especially with two or more soft targets — decouple attempt scoring from the search.
-
-Findings and fix so far (2026-12-11): the budget was the smallest voucher over all passing targets, so a soft target that barely passed collapsed it and an attempt that was better on every metric was judged a miss — with two or more soft targets only. Confirmed on the measured attempts of the farm: 34 to 109 flips per shipped soft profile, none under the hard-only ones; and with the real search on straight-line curves the result depended on the starting quality. Fixed by taking soft targets out of the budget: `_judge_attempt` (`pyqenc/quality.py`) builds it from passing hard targets only, `min` stays, and the bundled `funding_scale` and `funding_max` were set to 0.7. The farm replay shows no flip left; a regression test and a monotonicity property guard the verdict. The full evidence tables are in this item's history in git.
-
-What the decoupling still has to answer: the search reads only the score's sign and assumes one pass/miss boundary along quality. The rule is monotone now; an encoder's own non-monotonicity (NVENC below CQ 8, seen on one chunk of the farm) is not addressed by it.
-
-See also 199.
-
-Looks like soft-scoring and funding causes significant search overhead, like:
-
-```
-2026-12-17 02:46 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #1: ✘ miss with CRF 18.0 (vmaf-min=86.3✘ vmaf-p10=91.1  ssim-min=97.4  ssim-p10=97.5  ssim-median=97.8  psnr-min=45.5  psnr-p10=45.6  psnr-median=46.2  vif-min=88.2  vif-p10=88.7  vif-median=89.9)
-2026-12-17 02:49 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #2: ✘ miss with CRF 10.0 (vmaf-min=90.1✘ vmaf-p10=94.9  ssim-min=98.9  ssim-p10=98.9  ssim-median=99.1  psnr-min=49.4  psnr-p10=49.6  psnr-median=50.3  vif-min=94.8  vif-p10=95.0  vif-median=95.6)
-2026-12-17 02:53 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #3: ✔ pass with CRF  4.5 (vmaf-min=92.9• vmaf-p10=96.5  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.7  psnr-p10=53.8  psnr-median=54.5  vif-min=97.8  vif-p10=97.9  vif-median=98.2) NEW BEST
-2026-12-17 02:57 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #4: ✔ pass with CRF  5.0 (vmaf-min=92.9• vmaf-p10=96.4  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.2  psnr-p10=53.3  psnr-median=54.1  vif-min=97.5  vif-p10=97.6  vif-median=98.1) NEW BEST
-2026-12-17 03:00 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #5: ✔ pass with CRF  5.5 (vmaf-min=92.9• vmaf-p10=96.3  ssim-min=99.4  ssim-p10=99.5  ssim-median=99.5  psnr-min=52.8  psnr-p10=52.9  psnr-median=53.8  vif-min=97.3  vif-p10=97.4  vif-median=97.8) NEW BEST
-2026-12-17 03:04 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #6: ✔ pass with CRF  6.0 (vmaf-min=92.9• vmaf-p10=96.2  ssim-min=99.4  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.3  psnr-p10=52.5  psnr-median=53.3  vif-min=97.0  vif-p10=97.2  vif-median=97.6) NEW BEST
-2026-12-17 03:07 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #7: ✔ pass with CRF  6.5 (vmaf-min=92.9• vmaf-p10=96.1  ssim-min=99.3  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.0  psnr-p10=52.1  psnr-median=53.0  vif-min=96.8  vif-p10=96.9  vif-median=97.4) NEW BEST
-2026-12-17 03:11 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #8: ✔ pass with CRF  7.0 (vmaf-min=93.0• vmaf-p10=95.9  ssim-min=99.3  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.5  psnr-p10=51.7  psnr-median=52.5  vif-min=96.5  vif-p10=96.7  vif-median=97.2) NEW BEST
-2026-12-17 03:14 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #9: ≈ funded with CRF  7.5 (vmaf-min=91.9✘ vmaf-p10=95.8  ssim-min=99.2  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.2  psnr-p10=51.4  psnr-median=52.2  vif-min=96.3  vif-p10=96.4  vif-median=96.9) NEW BEST
-2026-12-17 03:14 [WARNING] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 reached 10 attempts without meeting targets — continuing search
-2026-12-17 03:18 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #10: ≈ funded with CRF  8.0 (vmaf-min=91.9✘ vmaf-p10=95.6  ssim-min=99.2  ssim-p10=99.2  ssim-median=99.3  psnr-min=50.8  psnr-p10=51.0  psnr-median=51.7  vif-min=96.0  vif-p10=96.2  vif-median=96.7) NEW BEST
-2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #11: ✘ miss with CRF  8.5 (vmaf-min=90.7✘ vmaf-p10=95.4  ssim-min=99.1  ssim-p10=99.1  ssim-median=99.3  psnr-min=50.5  psnr-p10=50.7  psnr-median=51.4  vif-min=95.7  vif-p10=95.9  vif-median=96.4)
-2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 funded ≈ with CRF  8.0 after 11 attempts — limited by vmaf-min
-```
-
-Either decouple, or adjust soft scoring for proper search, like adding possible funding on top of actual soft scores.
-
-
----
-
-## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
-
-Found 2026-12-11 with the hard-targets-only budget (198): the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
-
-Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
-
-See also 198.
-
----
-
 ## 201. Selector formatting
 
 Selectors are currently printed as dumb text:
@@ -1408,6 +1365,8 @@ Current plot looks dated & has accumulated garbage:
 
 In general, I want to redo & restyle the plot, it needs more love. Quality plot (CRF) should follow in principle. With one of targets being to better utilize free space for data, remove duplication, make it more appealing to human.
 
+But I want to retain a key quality - comparability. Between different sources, between chunks, etc. Meaning the new layout, mins, maxs etc should be stable, when comparing plots produced with this new layout across things (not with the current layout).
+
 ---
 
 ## 203. (FAST) Extraction phase has no "starting..." messages for items and no progress bar.
@@ -1416,7 +1375,28 @@ Yet again.
 
 ---
 
-## Last known = 203
+## 204. mkvmerge failure reason is lost — newer mkvmerge reports on stdout, the merge logs stderr only
+
+Both failure paths in `merge.py` (`_concat_and_promote`: mkvmerge and mkvpropedit) log the tail of the tool's **stderr**. Older mkvmerge wrote everything there, progress included. The installed mkvmerge v104 writes its report to **stdout** — a missing input gives exit 2, stdout `Error: The file '<name>.mkv' could not be opened for reading: open file error.`, stderr empty. mkvpropedit behaves the same. So a failed merge logs `mkvmerge failed for strategy … (exit 2)` and nothing else, exactly when the reason matters (seen 2026-12-19: a fixed-quality run whose merge died in 0.4 s, no explanation in the log).
+
+- On failure log the tail of **both** streams (stdout is where the report is now; stderr stays for builds that still use it) — mkvmerge and mkvpropedit.
+
+---
+
+## 205. Scan the attempts of a chunk when its pair is picked up — the search should start from what is already measured
+
+Recovery is winners-only: `_recover_pairs` lists `encoded/<strategy>/` once and never scans the attempts workspace (`encoding/`). A pair re-runs its search from the codec's default quality, and an earlier attempt is picked up only when the walk happens to propose its exact address. After a change of targets or of the funding knobs every recorded attempt of the chunk is still a valid measurement, but the walk rediscovers them one proposal at a time.
+
+Reconsider: when a pair is picked up, read its recorded attempts first, judge them against the current targets, and let the search start from that (seed its bracket with the best passing and the nearest failing one). Should converge faster on every replay that follows a targets change.
+
+To weigh:
+- cost of the listing on a large workspace (per chunk instead of one per strategy);
+- attempts of another sampling or probe fingerprint — filter as the exact-address check does now;
+- the start point comes from the chunk's own records (the same on every replay), not from a running sequence.
+
+---
+
+## Last known = 205
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
