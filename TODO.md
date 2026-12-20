@@ -1418,7 +1418,28 @@ Yet again.
 
 ---
 
-## Last known = 203
+## 204. mkvmerge failure reason is lost — newer mkvmerge reports on stdout, the merge logs stderr only
+
+Both failure paths in `merge.py` (`_concat_and_promote`: mkvmerge and mkvpropedit) log the tail of the tool's **stderr**. Older mkvmerge wrote everything there, progress included. The installed mkvmerge v104 writes its report to **stdout** — a missing input gives exit 2, stdout `Error: The file '<name>.mkv' could not be opened for reading: open file error.`, stderr empty. mkvpropedit behaves the same. So a failed merge logs `mkvmerge failed for strategy … (exit 2)` and nothing else, exactly when the reason matters (seen 2026-12-19: a fixed-quality run whose merge died in 0.4 s, no explanation in the log).
+
+- On failure log the tail of **both** streams (stdout is where the report is now; stderr stays for builds that still use it) — mkvmerge and mkvpropedit.
+
+---
+
+## 205. Scan the attempts of a chunk when its pair is picked up — the search should start from what is already measured
+
+Recovery is winners-only: `_recover_pairs` lists `encoded/<strategy>/` once and never scans the attempts workspace (`encoding/`). A pair re-runs its search from the codec's default quality, and an earlier attempt is picked up only when the walk happens to propose its exact address. After a change of targets or of the funding knobs every recorded attempt of the chunk is still a valid measurement, but the walk rediscovers them one proposal at a time.
+
+Reconsider: when a pair is picked up, read its recorded attempts first, judge them against the current targets, and let the search start from that (seed its bracket with the best passing and the nearest failing one). Should converge faster on every replay that follows a targets change.
+
+To weigh:
+- cost of the listing on a large workspace (per chunk instead of one per strategy);
+- attempts of another sampling or probe fingerprint — filter as the exact-address check does now;
+- the start point comes from the chunk's own records (the same on every replay), not from a running sequence.
+
+---
+
+## Last known = 205
 
 Keep this updated, so we can keep continuous numbering even on last todo item deletion.
 Keep this the last entry for easy human updates.
