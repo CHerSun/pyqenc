@@ -7,7 +7,7 @@ search for iterative encoding optimization.
 # CHerSun 2026
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
@@ -19,7 +19,6 @@ from pyqenc.models import CropParams, FundingPolicy, QualityTarget, join_filter_
 from pyqenc.quality_metrics import (
     MeasuredMetrics,
     MetricMap,
-    MetricStatKey,
     MetricType,
     TargetedMetrics,
 )
@@ -285,17 +284,13 @@ class QualityMeasurement:
 # Scoring helpers
 # ---------------------------------------------------------------------------
 
-# Soft-target funding policy (spec 2026-12-08 soft-target-funding; scale and
-# maximum moved to config 2026-12-11) — the budget aggregation kind remains a
-# developer-adjustable constant; the numeric knobs live in
-# ``encoding.funding_scale`` / ``encoding.funding_max`` and arrive here only
-# via the plan's :class:`~pyqenc.models.FundingPolicy`. The cost needs no
-# aggregation of its own: a soft target judged on its shifted value (spec
-# 2026-12-20 budget-shifted-soft-targets) passes exactly when its own miss
-# fits the budget, which is the largest miss fitting it.
-_FUNDING_BUDGET = "min"    # vouchers -> budget: mean | min | max | metricmax | sum
-# Sign carrier for a passing attempt whose surpluses sum to exactly zero.
-_MIN_PASS_SCORE = 1e-9
+# Soft-target funding (spec 2026-12-20 budget-shifted-soft-targets). The
+# numeric knobs live in ``encoding.funding_scale`` / ``encoding.funding_max``
+# and arrive here only via the plan's :class:`~pyqenc.models.FundingPolicy`.
+# The budget is the passing targets' normalized surpluses averaged over every
+# target; the cost needs no aggregation of its own — a soft target judged on
+# its shifted value passes exactly when its own miss fits the budget, which is
+# the largest miss fitting it.
 
 
 def _surplus_span(target: QualityTarget) -> float:
@@ -310,50 +305,21 @@ def _surplus_span(target: QualityTarget) -> float:
     return max(min(info.comparison_range, info.lossless_value - target.value), 0.0)
 
 
-def _funding_budget(vouchers: Mapping[MetricStatKey, float], funding: FundingPolicy) -> float:
-    """Aggregate per-target vouchers into the funding budget.
-
-    The scale multiplies the aggregation first; the maximum caps the scaled
-    value — the cap is the absolute bound on the normalized budget, never a
-    value the scale can lift.
-    """
-    if not vouchers:
-        return 0.0
-    if _FUNDING_BUDGET == "metricmax":
-        best: dict[MetricType, float] = {}
-        for identity, contribution in vouchers.items():
-            metric = identity.metric
-            best[metric] = max(best.get(metric, 0.0), contribution)
-        aggregated = sum(best.values())
-    else:
-        values   = list(vouchers.values())
-        if _FUNDING_BUDGET == "mean":
-            aggregated = sum(values) / len(values)
-        elif _FUNDING_BUDGET == "min":
-            aggregated = min(values)
-        elif _FUNDING_BUDGET == "max":
-            aggregated = max(values)
-        elif _FUNDING_BUDGET == "sum":
-            aggregated = sum(values)
-        else:
-            raise ValueError(f"Unknown _FUNDING_BUDGET kind: {_FUNDING_BUDGET}")
-    return min(aggregated * funding.scale, funding.maximum)
-
-
 def _shifted_metrics(
     metrics:         TargetedMetrics,
     quality_targets: list[QualityTarget],
     funding:         FundingPolicy,
-) -> tuple[TargetedMetrics, float]:
+) -> TargetedMetrics:
     """The attempt's metrics with every soft target raised by its budget.
 
-    The budget is read from the measured values — the smallest voucher of the
-    passing hard targets over :func:`_surplus_span`, scaled and capped — and
-    is expressed in each soft target's own points
-    (``budget × comparison_range``). A soft target judged as hard on its
-    shifted value passes exactly when its miss fits the budget, so the
-    funded verdict, the crossing the search interpolates and early acceptance
-    all read one set of values.
+    The budget is read from the measured values: every passing target's
+    surplus over :func:`_surplus_span`, summed and divided by the number of
+    targets, scaled and capped. A target that misses yields nothing and still
+    counts, so the budget only ever shrinks as targets start to miss. It is
+    expressed in each soft target's own points (``budget × comparison_range``).
+    A soft target judged as hard on its shifted value passes exactly when its
+    miss fits the budget, so the funded verdict, the crossing the search
+    interpolates and early acceptance all read one set of values.
 
     Args:
         metrics:         The targeted metric subset, already normalized.
@@ -361,46 +327,43 @@ def _shifted_metrics(
         funding:         The run's funding policy (scale + maximum).
 
     Returns:
-        The shifted metrics and the budget they were raised by; the measured
-        metrics themselves and ``0.0`` when no target is soft.
+        The shifted metrics; the measured metrics themselves when no target
+        is soft.
     """
-    if not any(target.soft for target in quality_targets):
-        return metrics, 0.0
+    soft = {target.identity for target in quality_targets if target.soft}
+    if not soft:
+        return metrics
 
-    vouchers: dict[MetricStatKey, float] = {}
+    total = 0.0
     for target in quality_targets:
-        if target.soft:
-            continue
-        info    = target.identity.metric.info
-        deficit = info.deficit(metrics[target.identity], target.value)
+        deficit = target.identity.metric.info.deficit(metrics[target.identity], target.value)
         if deficit >= 0.0:
             span = _surplus_span(target)
-            vouchers[target.identity] = deficit / span if span > 0.0 else 0.0
-    budget = _funding_budget(vouchers, funding)
+            total += deficit / span if span > 0.0 else 0.0
+    budget = min(total / len(quality_targets) * funding.scale, funding.maximum)
 
-    soft = {target.identity for target in quality_targets if target.soft}
     return TargetedMetrics({
         key: value + budget * key.metric.info.comparison_range if key in soft else value
         for key, value in metrics.items()
-    }), budget
+    })
 
 
 class _Judgement(NamedTuple):
-    """One attempt's complete judging, computed in a single pass.
+    """One attempt's complete judging.
 
     Attributes:
-        score:          The signed composite score (see ``_score_attempt``).
-        funded_misses:  ``(target, raw shortfall)`` for every soft target that
-                        misses on its measured value — the funding candidates
-                        the score then admits or rejects by budget.
-        shifted:        The metrics every target was judged on as hard: the
-                        measured ones with each soft target raised by the
-                        attempt's budget (:func:`_shifted_metrics`).
+        score:        The signed composite score (see ``_score_attempt``).
+        soft_misses:  ``(target, raw shortfall)`` for every soft target below
+                      its bar on its measured value; a passing attempt with
+                      any of them is a funded pass.
+        shifted:      The metrics every target was judged on as hard: the
+                      measured ones with each soft target raised by the
+                      attempt's budget (:func:`_shifted_metrics`).
     """
 
-    score:          float
-    funded_misses:  list[tuple[QualityTarget, float]]
-    shifted:        TargetedMetrics
+    score:        float
+    soft_misses:  list[tuple[QualityTarget, float]]
+    shifted:      TargetedMetrics
 
 
 def _judge_attempt(
@@ -408,16 +371,16 @@ def _judge_attempt(
     quality_targets: list[QualityTarget],
     funding:         FundingPolicy,
 ) -> _Judgement:
-    """Judge one attempt in a single pass: the score, the funded misses and
-    the shifted values.
+    """Judge one attempt: the score, the soft misses and the shifted values.
 
     Every target is judged as hard on its shifted value — a hard target on
     its measured value, a soft target on its measured value raised by the
     attempt's budget in the metric's points. The decision core every verdict
     readout derives from: the funded verdict, the crossing the search
     interpolates and early acceptance all live on these values and nowhere
-    else. Only passing hard targets feed the budget, each with its surplus
-    over :func:`_surplus_span`; a passing soft target never does.
+    else. Every passing target feeds the budget with its surplus over
+    :func:`_surplus_span`; a target that misses yields nothing and still
+    counts.
 
     Args:
         metrics:         The targeted metric subset, already normalized.
@@ -440,13 +403,13 @@ def _judge_attempt(
     if not quality_targets:
         return _Judgement(0.0, [], metrics)  # no targets: trivially met (early acceptance)
 
-    shifted, _budget = _shifted_metrics(metrics, quality_targets, funding)
+    shifted = _shifted_metrics(metrics, quality_targets, funding)
 
     fail_score   = 0.0
     pass_score   = 0.0
     any_fail     = False
-    margins:   list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
-    funded:    list[tuple[QualityTarget, float]] = []  # soft misses
+    margins:     list[tuple[float, float]] = []  # (distance to bar, acceptance_delta)
+    soft_misses: list[tuple[QualityTarget, float]] = []
 
     for target in quality_targets:
         info = target.identity.metric.info
@@ -468,19 +431,19 @@ def _judge_attempt(
             fail_score += normalized
             any_fail    = True
         if target.soft and measured < 0.0:
-            funded.append((target, -measured))
+            soft_misses.append((target, -measured))
 
     if any_fail:
-        return _Judgement(fail_score, funded, shifted)
+        return _Judgement(fail_score, soft_misses, shifted)
 
     # Early acceptance: the tightest target is within its acceptance_delta of
     # its bar — no further search can meaningfully improve. For a funded soft
     # target that distance is the leftover budget in its points.
     tightest_margin, tightest_delta = min(margins) if margins else (float("inf"), 0.0)
     if tightest_margin <= tightest_delta:
-        return _Judgement(0.0, funded, shifted)
+        return _Judgement(0.0, soft_misses, shifted)
 
-    return _Judgement(pass_score if pass_score > 0.0 else _MIN_PASS_SCORE, funded, shifted)
+    return _Judgement(pass_score, soft_misses, shifted)
 
 
 def _score_attempt(
@@ -539,7 +502,7 @@ class QualityVerdict(Enum):
     Attributes:
         PASS:   Every target met strictly.
         FUNDED: Hard targets met and every soft miss funded by the passing
-                hard targets' surpluses (spec 2026-12-08 soft-target-funding).
+                targets' surplus budget (spec 2026-12-08 soft-target-funding).
         MISS:   A hard miss, a soft miss the budget does not cover, or a
                 target missing from the measured set.
     """
@@ -802,7 +765,7 @@ class QualitySearch:
         judgement = _judge_attempt(narrowed, quality_targets, funding)
         if judgement.score < 0.0:
             return QualityVerdict.MISS
-        return QualityVerdict.FUNDED if judgement.funded_misses else QualityVerdict.PASS
+        return QualityVerdict.FUNDED if judgement.soft_misses else QualityVerdict.PASS
 
     # ------------------------------------------------------------------
     # Point selection

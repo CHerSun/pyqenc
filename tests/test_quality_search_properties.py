@@ -614,11 +614,16 @@ class TestFundingVerdictProperties:
 
     Guards the funded soft misses through the public verdict: no hard failure
     is ever funded, a soft miss is funded exactly while its cost fits the
-    budget, and improving a measurement never flips a pass to a miss.
+    budget, a target set without a hard target funds the same way, and
+    improving a measurement never flips a pass to a miss.
     """
 
     TARGETS: ClassVar[list[QualityTarget]] = [
         QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+    ALL_SOFT: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:~98.5"),
         QualityTarget.parse("vmaf-min:~92.7"),
     ]
 
@@ -629,12 +634,17 @@ class TestFundingVerdictProperties:
             MetricStatKey.parse("vmaf-min"):    vmaf_min,
         })
 
+    @staticmethod
+    def _room(metric: MetricType, bar: float) -> float:
+        return min(metric.info.comparison_range, metric.info.lossless_value - bar)
+
     @given(
         ssim=st.floats(min_value=90.0, max_value=98.4),
         vmin=st.floats(min_value=70.0, max_value=100.0),
     )
     def test_hard_miss_is_never_funded(self, ssim, vmin):
-        """While the hard target is below its bar, no voucher amount passes."""
+        """While the hard target is below its bar, no surplus on the soft one
+        makes the attempt pass."""
         assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, FUNDING) is QualityVerdict.MISS
 
     @given(
@@ -646,29 +656,28 @@ class TestFundingVerdictProperties:
     def test_a_soft_miss_is_funded_exactly_while_its_cost_fits_the_budget(
         self, ssim: float, vmin: float, scale: float, maximum: float,
     ) -> None:
-        """Funded iff ``cost <= min(voucher * scale, maximum)``, the voucher being
-        the hard surplus over the room above its bar (1.5 points for ssim-med at
-        98.5); no other gate applies to a soft miss (user ruling 2026-12-18 —
-        the miss allowance is gone)."""
-        ssim_info = MetricType.SSIM.info
-        room      = min(ssim_info.comparison_range, ssim_info.lossless_value - 98.5)
-        cost      = (92.7 - vmin) / MetricType.VMAF.info.comparison_range
-        budget    = min((ssim - 98.5) / room * scale, maximum)
-        expected  = QualityVerdict.FUNDED if cost <= budget else QualityVerdict.MISS
+        """Funded iff ``cost <= min(surplus / 2 * scale, maximum)``: the budget
+        is the passing target's surplus over the room above its bar (1.5
+        points for ssim-med at 98.5), averaged over the two targets, scaled
+        and capped; no other gate applies to a soft miss."""
+        cost     = (92.7 - vmin) / MetricType.VMAF.info.comparison_range
+        surplus  = (ssim - 98.5) / self._room(MetricType.SSIM, 98.5)
+        budget   = min(surplus / 2 * scale, maximum)
+        expected = QualityVerdict.FUNDED if cost <= budget else QualityVerdict.MISS
         policy    = FundingPolicy(scale=scale, maximum=maximum)
         assert QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, policy) is expected
 
     def test_barely_passing_soft_target_keeps_a_better_attempt_funded(self) -> None:
-        """Bug guarded: a soft target that barely passed fed the budget a near-zero
-        voucher, the minimum collapsed, and a strictly better attempt was judged
-        a miss."""
+        """Bug guarded: a soft target that barely passed fed the budget a
+        near-zero surplus and the smallest surplus set the budget, so a
+        strictly better attempt was judged a miss."""
         targets = [
             QualityTarget.parse("psnr-med:46"),
             QualityTarget.parse("ssim-med:~98.5"),
             QualityTarget.parse("vmaf-min:~92.7"),
         ]
-        weaker   = _tm(**{"psnr-med": 50.0, "ssim-med": 98.0, "vmaf-min": 92.5})
-        stronger = _tm(**{"psnr-med": 50.5, "ssim-med": 98.2, "vmaf-min": 93.0})
+        weaker   = _tm(**{"psnr-med": 60.0, "ssim-med": 98.0, "vmaf-min": 92.5})
+        stronger = _tm(**{"psnr-med": 60.5, "ssim-med": 98.2, "vmaf-min": 93.0})
         assert QualitySearch.verdict(weaker, targets, FUNDING) is QualityVerdict.FUNDED
         assert QualitySearch.verdict(stronger, targets, FUNDING) is QualityVerdict.FUNDED
 
@@ -678,13 +687,50 @@ class TestFundingVerdictProperties:
         self,
         case: tuple[list[QualityTarget], TargetedMetrics, TargetedMetrics],
     ) -> None:
-        """Bug guarded: with two or more soft targets, a soft target that barely
-        passed fed the budget a near-zero voucher, the minimum collapsed, and a
-        strictly better attempt was judged a miss."""
+        """Bug guarded: with two or more soft targets, a soft target that
+        barely passed fed the budget a near-zero surplus and the smallest
+        surplus set the budget, so a strictly better attempt was judged a
+        miss."""
         targets, weaker, stronger = case
         weaker_verdict   = QualitySearch.verdict(weaker, targets, FUNDING)
         stronger_verdict = QualitySearch.verdict(stronger, targets, FUNDING)
         assert (weaker_verdict is QualityVerdict.MISS) or (stronger_verdict is not QualityVerdict.MISS)
+
+    @given(
+        ssim=st.floats(min_value=98.5, max_value=100.0),
+        vmin=st.floats(min_value=70.0, max_value=100.0),
+        scale=st.floats(min_value=0.05, max_value=2.0, allow_nan=False, allow_infinity=False),
+        maximum=st.floats(min_value=0.01, max_value=1.0, allow_nan=False, allow_infinity=False),
+    )
+    def test_a_set_without_a_hard_target_judges_like_one_with(
+        self, ssim: float, vmin: float, scale: float, maximum: float,
+    ) -> None:
+        """With ssim-med above its bar, marking it soft or hard changes
+        nothing: its surplus funds a vmaf-min miss the same way."""
+        policy = FundingPolicy(scale=scale, maximum=maximum)
+        with_hard = QualitySearch.verdict(self._metrics(ssim, vmin), self.TARGETS, policy)
+        all_soft  = QualitySearch.verdict(self._metrics(ssim, vmin), self.ALL_SOFT, policy)
+        assert all_soft is with_hard
+
+    @given(
+        ssim=st.floats(min_value=90.0, max_value=98.4),
+        vmin=st.floats(min_value=92.7, max_value=100.0),
+        scale=st.floats(min_value=0.05, max_value=2.0, allow_nan=False, allow_infinity=False),
+        maximum=st.floats(min_value=0.01, max_value=1.0, allow_nan=False, allow_infinity=False),
+    )
+    def test_a_passing_soft_target_funds_a_missing_one(
+        self, ssim: float, vmin: float, scale: float, maximum: float,
+    ) -> None:
+        """Without any hard target the passing vmaf-min funds the ssim-med
+        miss exactly while it fits the budget:
+        ``cost <= min(surplus / 2 * scale, maximum)``, each in its own
+        metric's points."""
+        cost    = (98.5 - ssim) / MetricType.SSIM.info.comparison_range
+        surplus = (vmin - 92.7) / self._room(MetricType.VMAF, 92.7)
+        budget  = min(surplus / 2 * scale, maximum)
+        expected = QualityVerdict.FUNDED if cost <= budget else QualityVerdict.MISS
+        policy    = FundingPolicy(scale=scale, maximum=maximum)
+        assert QualitySearch.verdict(self._metrics(ssim, vmin), self.ALL_SOFT, policy) is expected
 
 
 # ---------------------------------------------------------------------------
