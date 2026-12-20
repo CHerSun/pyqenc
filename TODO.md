@@ -1334,46 +1334,13 @@ Expected behaviour: the run detects a stem collision before writing anything, an
 
 ---
 
-## 198. Decouple attempt scoring from the search — needs thinking
-
-Direction (user, 2026-12-11): the score's non-linearity under soft funding was a standing worry, especially with two or more soft targets — decouple attempt scoring from the search.
-
-Findings and fix so far (2026-12-11): the budget was the smallest voucher over all passing targets, so a soft target that barely passed collapsed it and an attempt that was better on every metric was judged a miss — with two or more soft targets only. Confirmed on the measured attempts of the farm: 34 to 109 flips per shipped soft profile, none under the hard-only ones; and with the real search on straight-line curves the result depended on the starting quality. Fixed by taking soft targets out of the budget: `_judge_attempt` (`pyqenc/quality.py`) builds it from passing hard targets only, `min` stays, and the bundled `funding_scale` and `funding_max` were set to 0.7. The farm replay shows no flip left; a regression test and a monotonicity property guard the verdict. The full evidence tables are in this item's history in git.
-
-What the decoupling still has to answer: the search reads only the score's sign and assumes one pass/miss boundary along quality. The rule is monotone now; an encoder's own non-monotonicity (NVENC below CQ 8, seen on one chunk of the farm) is not addressed by it.
-
-See also 199.
-
-Looks like soft-scoring and funding causes significant search overhead, like:
-
-```
-2026-12-17 02:46 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #1: ✘ miss with CRF 18.0 (vmaf-min=86.3✘ vmaf-p10=91.1  ssim-min=97.4  ssim-p10=97.5  ssim-median=97.8  psnr-min=45.5  psnr-p10=45.6  psnr-median=46.2  vif-min=88.2  vif-p10=88.7  vif-median=89.9)
-2026-12-17 02:49 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #2: ✘ miss with CRF 10.0 (vmaf-min=90.1✘ vmaf-p10=94.9  ssim-min=98.9  ssim-p10=98.9  ssim-median=99.1  psnr-min=49.4  psnr-p10=49.6  psnr-median=50.3  vif-min=94.8  vif-p10=95.0  vif-median=95.6)
-2026-12-17 02:53 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #3: ✔ pass with CRF  4.5 (vmaf-min=92.9• vmaf-p10=96.5  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.7  psnr-p10=53.8  psnr-median=54.5  vif-min=97.8  vif-p10=97.9  vif-median=98.2) NEW BEST
-2026-12-17 02:57 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #4: ✔ pass with CRF  5.0 (vmaf-min=92.9• vmaf-p10=96.4  ssim-min=99.5  ssim-p10=99.5  ssim-median=99.6  psnr-min=53.2  psnr-p10=53.3  psnr-median=54.1  vif-min=97.5  vif-p10=97.6  vif-median=98.1) NEW BEST
-2026-12-17 03:00 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #5: ✔ pass with CRF  5.5 (vmaf-min=92.9• vmaf-p10=96.3  ssim-min=99.4  ssim-p10=99.5  ssim-median=99.5  psnr-min=52.8  psnr-p10=52.9  psnr-median=53.8  vif-min=97.3  vif-p10=97.4  vif-median=97.8) NEW BEST
-2026-12-17 03:04 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #6: ✔ pass with CRF  6.0 (vmaf-min=92.9• vmaf-p10=96.2  ssim-min=99.4  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.3  psnr-p10=52.5  psnr-median=53.3  vif-min=97.0  vif-p10=97.2  vif-median=97.6) NEW BEST
-2026-12-17 03:07 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #7: ✔ pass with CRF  6.5 (vmaf-min=92.9• vmaf-p10=96.1  ssim-min=99.3  ssim-p10=99.4  ssim-median=99.5  psnr-min=52.0  psnr-p10=52.1  psnr-median=53.0  vif-min=96.8  vif-p10=96.9  vif-median=97.4) NEW BEST
-2026-12-17 03:11 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #8: ✔ pass with CRF  7.0 (vmaf-min=93.0• vmaf-p10=95.9  ssim-min=99.3  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.5  psnr-p10=51.7  psnr-median=52.5  vif-min=96.5  vif-p10=96.7  vif-median=97.2) NEW BEST
-2026-12-17 03:14 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #9: ≈ funded with CRF  7.5 (vmaf-min=91.9✘ vmaf-p10=95.8  ssim-min=99.2  ssim-p10=99.3  ssim-median=99.4  psnr-min=51.2  psnr-p10=51.4  psnr-median=52.2  vif-min=96.3  vif-p10=96.4  vif-median=96.9) NEW BEST
-2026-12-17 03:14 [WARNING] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 reached 10 attempts without meeting targets — continuing search
-2026-12-17 03:18 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #10: ≈ funded with CRF  8.0 (vmaf-min=91.9✘ vmaf-p10=95.6  ssim-min=99.2  ssim-p10=99.2  ssim-median=99.3  psnr-min=50.8  psnr-p10=51.0  psnr-median=51.7  vif-min=96.0  vif-p10=96.2  vif-median=96.7) NEW BEST
-2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 attempt #11: ✘ miss with CRF  8.5 (vmaf-min=90.7✘ vmaf-p10=95.4  ssim-min=99.1  ssim-p10=99.1  ssim-median=99.3  psnr-min=50.5  psnr-p10=50.7  psnr-median=51.4  vif-min=95.7  vif-p10=95.9  vif-median=96.4)
-2026-12-17 03:21 [INFO] 🐯 ｟h265+slow ｠ 00꞉00꞉12․221-00꞉00꞉22․272 funded ≈ with CRF  8.0 after 11 attempts — limited by vmaf-min
-```
-
-Either decouple, or adjust soft scoring for proper search, like adding possible funding on top of actual soft scores.
-
-
----
-
 ## 199. A target set with no hard target cannot fund — `~` has no effect there — needs thinking
 
-Found 2026-12-11 with the hard-targets-only budget (198): the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
+Found 2026-12-11 with the hard-targets-only budget: the budget is built from passing hard targets, so a target set made of soft targets alone has an empty budget, every soft miss is unfunded, and every soft target behaves as a hard one — `pyqenc auto movie.mkv --targets "vmaf-min:~95"` runs as if the `~` were not there. The shipped profiles all carry nine hard targets, so only a custom set of soft targets alone is affected. Stated in `docs/quality-targeting.md` (Soft targets and funding) and in the CLI reference.
 
 Expected behaviour: a set of soft targets alone still funds. Its budget then needs a source that cannot bring back the instability of 198; the user (2026-12-12) does not want the limitation and does not know yet how to lift it without side effects on the scoring.
 
-See also 198.
+The search side of soft funding is settled by the spec `2026-12-20 budget-shifted-soft-targets`; the research is in `docs/research/2026-12-19 soft-target-funding.md`.
 
 ---
 

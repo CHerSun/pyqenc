@@ -41,6 +41,12 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   funding decision (min of vouchers vs max of soft shortfalls, each
   shortfall over its comparison range); `funding_max` alone bounds how deep
   a funded miss can be.
+- **shifted value** — the value a soft target is judged on as if it were
+  hard: its measured value plus the attempt's budget in the metric's points
+  (`budget × comparison_range`); a hard target's shifted value is its
+  measured value. The verdict, every crossing and early acceptance read it;
+  reports and sidecars keep measured values. Spec 2026-12-20
+  budget-shifted-soft-targets.
 - **target profile** — a named bundle of quality targets
   (`encoding.target_profiles`; `ultra`/`high`/`medium`/`low` shipped
   all-hard, each with a `~` variant (`high~`) marking the two vmaf targets
@@ -102,8 +108,9 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   the nearest failing attempt above it; adjacent, they mark the exact
   boundary.
 - **crossing** — the quality where a target's straight line through two
-  attempts reaches the target value. The quality search steps to the *earliest
-  crossing* of a bracket, the one nearest the passing attempt.
+  attempts' shifted values reaches the target value. The quality search steps
+  to the *earliest crossing* of a bracket, the one nearest the passing
+  attempt.
 - **back-step** — the single step toward better quality the quality search
   takes once the better endpoint itself has failed.
 - **attempt** — one encoded chunk at one quality under one strategy: an

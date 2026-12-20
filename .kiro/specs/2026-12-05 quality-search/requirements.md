@@ -182,6 +182,12 @@ Project terms are those of `docs/glossary.md`; three are added by this spec.
    recorded, then the quality search shall take a same-side step toward the
    worse endpoint (Requirement 6).
 
+   > Superseded in part 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets):
+   > `dP` and `dF` — and the signed distances of Requirement 6 — are taken from
+   > each attempt's *shifted values*, a soft target's measured value plus the
+   > attempt's budget in the metric's points; the scores of Requirement 8 are
+   > judged on them.
+
 ### Requirement 6: Same-side step
 
 #### Acceptance Criteria

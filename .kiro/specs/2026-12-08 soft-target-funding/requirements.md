@@ -58,6 +58,11 @@ CRF floor for one unreachable stat) — not size reduction as such.
 6. The scorer shall return `0.0` (early acceptance) when every target is
    within its `acceptance_delta` of its bar on its allowed side — surplus
    for passing targets, shortfall for soft missing targets.
+   *Superseded 2026-12-20 (spec 2026-12-20 budget-shifted-soft-targets): the
+   tightest target's SHIFTED surplus — a soft target's measured value plus
+   the attempt's budget in the metric's points — so a funded miss is
+   accepted by its distance to the funding edge, not to its bar. The score
+   values of Requirement 3 change with it; the verdict does not.*
 7. When no target is soft, the scorer shall reproduce the pre-funding score
    values exactly (all-hard compatibility).
 8. The funding aggregations (budget kind, cost kind, budget scale) shall be

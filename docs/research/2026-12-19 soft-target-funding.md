@@ -23,7 +23,8 @@ leftover-budget rule for soft targets. Still no product change.
 Status (2026-12-20, round four): the user's formulation — soft targets as
 hard targets on budget-shifted values, the search unchanged — meets the
 landing target with fewer attempts than today; it supersedes the search
-proposals of rounds one to three. Still no product change.
+proposals of rounds one to three. Implemented the same day by
+`.kiro/specs/2026-12-20 budget-shifted-soft-targets`.
 
 ## What is researched and why
 

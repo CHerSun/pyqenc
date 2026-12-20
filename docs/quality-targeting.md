@@ -139,6 +139,21 @@ measured against the leftover range and the miss allowance dropped
 almost nothing to fund with — on the recorded attempts ultra~ funded 296
 attempts where low~ funded 579.
 
+The search judges a soft target as if it were hard, on its **shifted value**:
+the measured value plus the attempt's budget, in the metric's points. A
+shifted value reaches the bar exactly when the miss fits the budget, so the
+verdict, the crossing the walk interpolates and early acceptance all read one
+set of values and the walk keeps no rule of its own for soft targets. Early
+acceptance counts the distance to the *funding* edge: an attempt is accepted
+when the tightest target's shifted surplus is within its acceptance delta —
+for a funded soft target that is the leftover budget in its points — and a
+soft target that still passes on its measured value never accepts early
+while a budget exists. Until 2026-12-20 the walk accepted a soft miss within
+its acceptance delta of the bar and stopped up to 12 steps short of the
+cheapest passing quality; on a uniform grid of real attempts the shifted
+values land within one step on every chunk, with fewer attempts than under
+all-hard targets.
+
 Shipped profiles are all-hard; each carries a `~` variant (`high~` and so on)
 marking vmaf-p10 and vmaf-min soft — the same mark as on a single target, and
 safe to type unquoted because a shell expands a tilde only at the start of a
@@ -151,9 +166,8 @@ empty and `~` has no effect — every soft target then behaves as a hard one.
 The shipped profiles all carry nine hard targets, so this bites a custom
 target set made of soft targets alone (`--targets "vmaf-min:~95"` is one).
 How to give such a set a budget without destabilizing the scoring again is an
-open question; the research so far — a budget rule that keeps the verdict
-monotone and restores such sets, and a search change for walks under
-funding — is recorded in the [soft-target funding research logbook](research/2026-12-19%20soft-target-funding.md).
+open question (TODO 199); the research is recorded in the [soft-target
+funding research logbook](research/2026-12-19%20soft-target-funding.md).
 
 ## Winning-limiter distribution
 
