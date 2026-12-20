@@ -30,6 +30,9 @@ encoding:
   #   point of surplus is expensive, and over the full range it would count for nothing)
   # - budget = the smallest of them × funding_scale, capped at funding_max
   # - every soft miss: miss / its meaningful range — the worst one must fit the budget
+  # - the search judges a soft target as if it were hard, on its measured value plus the
+  #   budget in the metric's points: a miss that fits the budget passes, and the walk
+  #   follows that value to the funding edge
   #
   # EXAMPLE with the defaults: psnr-med target 45, measured 53 — surplus 8 dB, 8 / 20 = 0.4,
   # the smallest among the passing hard targets: budget = min(0.4 × 0.7, 0.25) = 0.25.

@@ -685,3 +685,78 @@ class TestFundingVerdictProperties:
         weaker_verdict   = QualitySearch.verdict(weaker, targets, FUNDING)
         stronger_verdict = QualitySearch.verdict(stronger, targets, FUNDING)
         assert (weaker_verdict is QualityVerdict.MISS) or (stronger_verdict is not QualityVerdict.MISS)
+
+
+# ---------------------------------------------------------------------------
+# Feature: budget-shifted-soft-targets (2026-12-20)
+# ---------------------------------------------------------------------------
+
+
+class TestShiftedSoftTargetProperties:
+    """Invariants of soft targets judged on budget-shifted values (spec
+    2026-12-20 budget-shifted-soft-targets).
+
+    Guards the two properties the walk under soft targets rests on: with a
+    positive budget a soft target that passes on its measured value never
+    ends the search on its own, and the winner is always reported with its
+    measured metrics.
+    """
+
+    TARGETS: ClassVar[list[QualityTarget]] = [
+        QualityTarget.parse("ssim-med:98.5"),
+        QualityTarget.parse("vmaf-min:~92.7"),
+    ]
+    POLICY: ClassVar[FundingPolicy] = FundingPolicy(scale=0.7, maximum=0.25)
+    VMAF_MIN: ClassVar[MetricStatKey] = MetricStatKey.parse("vmaf-min")
+
+    @staticmethod
+    def _metrics(ssim_median: float, vmaf_min: float) -> TargetedMetrics:
+        return TargetedMetrics({
+            MetricStatKey.parse("ssim-median"): ssim_median,
+            MetricStatKey.parse("vmaf-min"):    vmaf_min,
+        })
+
+    def _search(self) -> QualitySearch:
+        return QualitySearch(
+            quality_better=Decimal("2.0"),
+            quality_worse=Decimal("30.0"),
+            quality_targets=self.TARGETS,
+            granularity=Decimal("0.5"),
+            funding=self.POLICY,
+        )
+
+    @given(
+        ssim=st.floats(min_value=98.58, max_value=100.0),
+        vmin=st.floats(min_value=92.7, max_value=92.85),
+    )
+    @settings(max_examples=200)
+    def test_strictly_passing_soft_target_never_ends_the_search(self, ssim, vmin) -> None:
+        """While every hard target sits more than its acceptance_delta above
+        its bar and the soft target passes on its measured value, the attempt
+        does not end the search: the budget is positive, so the soft target's
+        first misses are still funded and no edge is near (Req 4.2)."""
+        search = self._search()
+        assert search.record(Decimal("18.0"), self._metrics(ssim, vmin)) is not None
+
+    @given(data=st.data())
+    @settings(max_examples=200)
+    def test_winner_is_reported_with_its_measured_metrics(self, data) -> None:
+        """However the walk goes, a passing winner's reported metrics re-judge
+        to the verdict of MEASURED values: a winner with a soft miss on its
+        measured values is a funded pass, never a strict one (Req 2.4, 3.3)."""
+        search  = self._search()
+        quality = Decimal("18.0")
+        for _ in range(80):
+            metrics = self._metrics(
+                data.draw(st.floats(min_value=96.0, max_value=100.0)),
+                data.draw(st.floats(min_value=88.0, max_value=96.0)),
+            )
+            nxt = search.record(quality, metrics)
+            if nxt is None:
+                break
+            quality = nxt
+        if search.best_targets_met:
+            best = search.best_metrics
+            assert best is not None
+            expected = QualityVerdict.FUNDED if best[self.VMAF_MIN] < 92.7 else QualityVerdict.PASS
+            assert QualitySearch.verdict(best, self.TARGETS, self.POLICY) is expected
