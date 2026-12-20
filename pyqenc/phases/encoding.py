@@ -225,6 +225,15 @@ class WinnerSidecar(Model):
 
 logger = logging.getLogger(__name__)
 
+_ATTEMPT_MARKS: dict[QualityVerdict, str] = {
+    QualityVerdict.PASS:   NEUTRAL_INDICATOR_SYMBOL,
+    QualityVerdict.FUNDED: APPROXIMATE_INDICATOR_SYMBOL,
+    QualityVerdict.MISS:   FAILURE_SYMBOL_MINOR,
+}
+"""The mark of the worst target on an attempt line: the attempt's own verdict
+carries it — the least surplus on a pass, the funded miss, the worst deficit
+on a miss."""
+
 
 # ---------------------------------------------------------------------------
 # encoding.yaml — the replay aggregate (no keys; Req 24/61)
@@ -1212,13 +1221,13 @@ class ChunkEncoder:
             elif not search.best_targets_met and search.best_quality == attempt.quality:
                 best_fail_attempt = attempt
                 best_metrics, best_frame_count = all_metrics, frame_count
-            worst          = QualitySearch.find_worst_target(metrics_dict, quality_targets)
+            verdict = QualitySearch.verdict(all_metrics, quality_targets, self._plan.funding)
+            worst   = QualitySearch.find_worst_target(metrics_dict, quality_targets)
             metric_summary = fmt_metric_summary(
                 metrics_dict,
-                worst_key    = worst[0].identity if worst else None,
-                worst_passed = (worst[1] >= 0) if worst else True,
+                worst_key  = worst[0].identity if worst else None,
+                worst_mark = _ATTEMPT_MARKS[verdict],
             )
-            verdict = QualitySearch.verdict(all_metrics, quality_targets, self._plan.funding)
             if verdict is QualityVerdict.FUNDED:
                 pass_fail = f"{APPROXIMATE_INDICATOR_SYMBOL} funded"
             elif verdict is QualityVerdict.PASS:

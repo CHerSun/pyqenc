@@ -761,7 +761,9 @@ class TestCacheHitFundedVerdict:
 
     def test_funded_cache_hit_logs_funded_not_miss(self, tmp_path: Path) -> None:
         """A reused attempt passing via soft-target funding presents the
-        funded glyph, identical to the fresh-encode path."""
+        funded glyph, identical to the fresh-encode path — on the line and on
+        its worst target, which is the funded miss and never marked as a
+        missed one."""
         attempt = tmp_path / "encoding" / "test_strategy" / "chunk_001.q18.0.mkv"
         attempt.parent.mkdir(parents=True, exist_ok=True)
         attempt.write_bytes(b"fake mkv")
@@ -813,6 +815,8 @@ class TestCacheHitFundedVerdict:
         assert any("≈ funded" in m and "[reused]" in m for m in messages)
         assert any("funded ≈" in m for m in messages)
         assert not any("✘ miss" in m for m in messages)
+        assert any("vmaf-min=94.5≈" in m for m in messages)
+        assert not any("94.5✘" in m for m in messages)
 
 
 class TestEffectiveSamplingThreading:

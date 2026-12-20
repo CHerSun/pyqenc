@@ -19,9 +19,7 @@ from typing import TYPE_CHECKING
 from pyqenc.constants import (
     BRACKET_LEFT,
     BRACKET_RIGHT,
-    FAILURE_SYMBOL_MINOR,
     METRIC_LOG_DECIMAL_PLACES,
-    NEUTRAL_INDICATOR_SYMBOL,
     SUCCESS_SYMBOL_MAJOR,
     THICK_LINE,
     VISUAL_HASH_EMOJIS_WIDE,
@@ -58,35 +56,32 @@ def fmt_metric_value(value: float) -> str:
 def fmt_metric_summary(
     metrics_dict: TargetedMetrics,
     worst_key:    MetricStatKey | None,
-    worst_passed: bool,
+    worst_mark:   str,
 ) -> str:
     """Format a metric summary string, marking the worst-deficit metric.
 
     The metric with the smallest surplus (or largest deficit) — i.e. the one
-    that most constrains the CRF search — is marked with ``BOTTLENECK_SYMBOL``
-    (•) on a pass or ``FAILURE_SYMBOL_MINOR`` (✘) on a miss.  All other values are
-    plain.  This makes it immediately visible which metric drove the next CRF
-    selection.
+    that most constrains the quality search — carries *worst_mark*: the
+    caller's mark for the attempt, so the target's mark agrees with the
+    verdict its line states. All other values are plain. This makes it
+    immediately visible which metric drove the next quality selection.
 
     Args:
         metrics_dict: The attempt's targeted metric subset.
         worst_key:    Identity of the worst-deficit metric, or ``None`` if unknown.
-        worst_passed: ``True`` when the worst metric still passed its target.
+        worst_mark:   The mark of the attempt's worst target — the symbol of
+                      the attempt's verdict.
 
     Returns:
         Space-separated string where each value has a trailing symbol:
-        ``•`` for the bottleneck (least surplus on pass),
-        ``✘`` for the worst deficit (on miss),
-        `` `` (space) for all others — keeping columns aligned across log lines.
-        Example: ``"psnr-min=41.8✘ ssim-min=97.8  vmaf-min=95.9 "``
+        *worst_mark* on the worst-deficit metric,
+        `` `` (a space) for all others — keeping columns aligned across log lines.
+        Example: ``"psnr-min=41.8✘ ssim-min=97.8  vmaf-min=95.9"``
     """
 
     parts: list[str] = []
     for key, value in metrics_dict.items():
-        if key == worst_key:
-            symbol = NEUTRAL_INDICATOR_SYMBOL if worst_passed else FAILURE_SYMBOL_MINOR
-        else:
-            symbol = " "
+        symbol = worst_mark if key == worst_key else " "
         parts.append(f"{key.display_name()}={fmt_metric_value(value)}{symbol}")
     return " ".join(parts).strip()
 

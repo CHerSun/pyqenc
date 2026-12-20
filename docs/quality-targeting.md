@@ -169,7 +169,7 @@ target strictly adds nothing: the summary table already says so.
 
 ## Winning-limiter distribution
 
-At the end of the encoding phase `pyqenc` prints a per-strategy summary that groups every chunk's winning attempt by its **limiter** — the target that decided the outcome for that chunk: the tightest satisfied target on a passing chunk, or the worst-missed target on a chunk whose search ended without a pass. The per-attempt `•`/`✘` markers aggregate into this table. It is also persisted in `encoding.yaml` and re-printed verbatim on fully-reused runs.
+At the end of the encoding phase `pyqenc` prints a per-strategy summary that groups every chunk's winning attempt by its **limiter** — the target that decided the outcome for that chunk: the tightest satisfied target on a passing chunk, or the worst-missed target on a chunk whose search ended without a pass. The per-attempt `•`/`≈`/`✘` markers — the worst target of a passing, a funded and a missing attempt — aggregate into this table. It is also persisted in `encoding.yaml` and re-printed verbatim on fully-reused runs.
 
 ```text
 Winning-limiter distribution
