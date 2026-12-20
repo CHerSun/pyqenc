@@ -1408,6 +1408,8 @@ Current plot looks dated & has accumulated garbage:
 
 In general, I want to redo & restyle the plot, it needs more love. Quality plot (CRF) should follow in principle. With one of targets being to better utilize free space for data, remove duplication, make it more appealing to human.
 
+But I want to retain a key quality - comparability. Between different sources, between chunks, etc. Meaning the new layout, mins, maxs etc should be stable, when comparing plots produced with this new layout across things (not with the current layout).
+
 ---
 
 ## 203. (FAST) Extraction phase has no "starting..." messages for items and no progress bar.
