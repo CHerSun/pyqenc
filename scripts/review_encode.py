@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #     "numpy>=2",
-#     "opencv-python-headless<5",
+#     "opencv-python-headless",
 # ]
 # ///
 """Review encode: the movie re-encoded ultrafast at a fixed CRF with the

@@ -23,9 +23,6 @@ pyqenc = "pyqenc.cli:main"
 
 [tool.uv]
 package = true
-# Transitive (scenedetect): OpenCV 5 is a major API break — hold until the
-# deliberate major-upgrade review (#62).
-constraint-dependencies = ["opencv-python-headless<5"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -44,7 +44,7 @@ flowchart LR
 | FFmpeg     | `ffmpeg`, `ffprobe`                     | Encoding, metrics, audio processing, crop detection, stream materialization (`ffmpeg`); video metadata probing, timestamps fallback (`ffprobe`)                                    |
 | MKVToolNix | `mkvmerge`, `mkvextract`, `mkvpropedit` | Chunk concatenation and final MKV assembly (`mkvmerge`); per-frame timestamps (timecodes_v2), chapters and attachments extraction (`mkvextract`); post-merge frame-rate header patch (`mkvpropedit`) |
 
-Python-side dependencies are managed by `pyproject.toml` — notably `scenedetect-headless` for content scoring (which invokes `ffmpeg` internally to decode).
+Python-side dependencies are managed by `pyproject.toml` — notably `scenedetect-headless` for content scoring (which decodes through the FFmpeg libraries bundled with its OpenCV dependency, not the system `ffmpeg`).
 
 ---
 

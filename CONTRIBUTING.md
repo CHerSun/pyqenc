@@ -8,7 +8,7 @@ Thank you for your interest in contributing to pyqenc! This document provides gu
 
 ### Prerequisites
 
-1. **Python 3.14+**: This project targets Python 3.14 syntax and features. The exact minor line is pinned in `.python-version` (uv reads it automatically).
+1. **Python 3.15+**: This project targets Python 3.15 syntax and features. The exact minor line is pinned in `.python-version` (uv reads it automatically).
 2. **uv**: Package manager for dependencies and virtual environments.
 3. **External tools**: FFmpeg and mkvtoolnix must be installed and available on PATH.
 
@@ -77,7 +77,7 @@ The complete, living standards live in [`.kiro/steering/`](.kiro/steering/) (see
 
 ### Python Style
 
-- **Python Version**: Target Python 3.14+ syntax.
+- **Python Version**: Target Python 3.15+ syntax.
 - **Type Hints**: All functions, classes, and class members MUST be type-hinted. The `ty` type checker is a standing gate — code that does not type-check does not commit.
 - **Annotations**: Rely on PEP 649 lazy evaluation (3.14 default). NEVER write `from __future__ import annotations` (deprecated no-op) and NEVER quote annotations (`"AppConfig"`).
 - **Modern Syntax**: Use `int | None` instead of `Optional[int]`.
@@ -323,7 +323,7 @@ Before adding a new dependency:
 3. **Consider alternatives**: Are there lighter alternatives?
 4. **Document**: Add to this file with justification
 
-Routine `uv lock --upgrade` stays within current majors; taking a NEW major of any dependency is a deliberately reviewed pass (see #62).
+Routine `uv lock --upgrade` stays within current majors; taking a NEW major of any dependency is a deliberately reviewed pass — a compatibility review, not a bit-exactness one (see `.kiro/steering/dependencies.md`).
 
 ### Approved Dependencies
 
