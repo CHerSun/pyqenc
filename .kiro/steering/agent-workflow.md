@@ -10,8 +10,8 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 
 - **Versioning**: [Semantic Versioning](https://semver.org/) — `MAJOR.MINOR.PATCH` in `pyqenc/__init__.py` (`__version__`); `pyproject.toml` reads it dynamically via `tool.setuptools.dynamic`, so bump it there only. Pre-alpha: breaking changes may still land as MINOR bumps.
 - **Commits**: [Conventional Commits](https://www.conventionalcommits.org/) — `type(scope): summary`, lowercase imperative subject, body bullets list only the actual changes (no test results, findings, or verification history). Version bumps are included as a body bullet.
-- Only on convergence with `main` branch. If doing a pull request or direct commit to main - bump the version.
-- A direct commit to `main` bumps the PATCH level by default; the MINOR level belongs to the spec flow (separate branch, single pull request). When the level is in doubt — ask the user.
+- Only on convergence with `main` branch. If doing a pull request or direct commit to main that changes code - bump the version.
+- A direct commit to `main` bumps the PATCH level by default; a commit that touches no code (docs, steering) bumps nothing. The MINOR level belongs to the spec flow (separate branch, single pull request). When the level is in doubt — ask the user.
 - Separate branch for spec implementation with single pull request.
 - Minor changes (non-spec) or hot-fixes could go to main directly.
 
@@ -33,6 +33,11 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 - Issues are "needs thinking" — they are observations with evidence, not work orders: discuss the approach with the user before implementing any of them.
 - The backlog holds open items only. Once a plan covering an item is finalized (or the item is fixed), close the issue — the commit or pull request names it (`#N`, `closes #N`); no rewording into a historical record. Git history and specs are the record.
 - Keep the backlog current: record new notable findings as issues.
+
+## Text posted to GitHub
+
+- Issue text, pull-request text, comments and commit messages are rendered by GitHub, which turns every single line break into a visible break: write each paragraph, list item and numbered item as ONE line, however long, and never re-wrap it to a column width.
+- Text arriving hard-wrapped from elsewhere (repository docs, older notes) is re-flowed on the way in: a paragraph's cut lines are joined with a space, while list items, table rows, headings, fenced code and breaks typed on purpose (a sentence per line, two trailing spaces, a backslash) stay.
 
 ## Docs follow the change
 
