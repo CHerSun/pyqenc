@@ -117,6 +117,17 @@ gate as new packages/dependencies. Established 2026-10-17 (TODO §129).
   attempt.
 - **back-step** — the single step toward better quality the quality search
   takes once the better endpoint itself has failed.
+- **decision mode** — decided anew after every recorded attempt, from the
+  recorded attempts alone: *3-point mode* while every recorded attempt fails,
+  the better endpoint and at least three attempts are recorded and the best
+  failing attempt is not the better endpoint; *2-point mode* otherwise.
+- **same-side step** — the step taken in 2-point mode while every recorded
+  attempt is on one side — all passing or all failing; with a single recorded
+  attempt, the **opening step**.
+- **opening step** — the same-side step taken from the first recorded attempt:
+  half of the distance to the endpoint its result points to.
+- **3-point step** — the step taken in 3-point mode from the best failing
+  attempt and its two neighbours.
 - **attempt** — one encoded chunk at one quality under one strategy: an
   *intermediate* plus its sidecar. The reproduction cache: re-judging
   substrate, lazily re-measured, cleanup-swept, never traversed by later
