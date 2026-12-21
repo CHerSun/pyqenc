@@ -333,16 +333,40 @@ class TestQualitySearch:
     # Error handling
     # ------------------------------------------------------------------
 
-    def test_error_handling_non_positive_granularity_raises(self) -> None:
-        """Granularity must be positive: with zero or negative granularity the
-        grid is undefined and is rejected at construction."""
+    def test_error_handling_non_positive_granularity_asserts(self) -> None:
+        """A zero or negative granularity breaches the search's contract and
+        asserts at construction.
+
+        Bug prevented: an undefined grid passing into the step arithmetic, to
+        fail further on as a division error or a mirrored walk (issue #116).
+        """
         for granularity in (Decimal("0"), Decimal("-0.5")):
-            with pytest.raises(ValueError):
+            with pytest.raises(AssertionError, match="granularity must be positive"):
                 QualitySearch(
                     quality_better   = _BETTER,
                     quality_worse    = _WORSE,
                     quality_targets  = [_target(_VMAF_MIN, 95.0)],
                     granularity      = granularity,
+                    funding          = FUNDING,
+                    quality_max_step = None,
+                )
+
+    def test_error_handling_misaligned_endpoint_asserts(self) -> None:
+        """An endpoint that is not an exact multiple of the granularity breaches
+        the search's contract and asserts at construction.
+
+        Bug prevented: the search attempts a range endpoint verbatim, so a
+        misaligned endpoint would reach the encoder as a fractional quality —
+        the rule the config layer enforces at load, unguarded in the search
+        (issue #116).
+        """
+        for better, worse in ((Decimal("18.3"), _WORSE), (_BETTER, Decimal("30.3"))):
+            with pytest.raises(AssertionError, match="exact multiple of the granularity"):
+                QualitySearch(
+                    quality_better   = better,
+                    quality_worse    = worse,
+                    quality_targets  = [_target(_VMAF_MIN, 95.0)],
+                    granularity      = _GRAN,
                     funding          = FUNDING,
                     quality_max_step = None,
                 )

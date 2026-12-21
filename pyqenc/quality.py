@@ -554,16 +554,19 @@ class QualitySearch:
     than one max step from the last attempt.  ``record()`` returns ``None``
     once the search is done and keeps doing so.
 
+    The endpoints and the granularity arrive validated from the resolved
+    config; the constructor asserts that contract, so a breach surfaces here as
+    the programmer error it is.
+
     Args:
-        quality_better:   Better-quality boundary (codec range start, e.g. CRF 0).
-        quality_worse:    Worse-quality boundary (codec range end, e.g. CRF 51).
+        quality_better:   Better-quality boundary (codec range start, e.g. CRF 0);
+                          an exact multiple of the granularity.
+        quality_worse:    Worse-quality boundary (codec range end, e.g. CRF 51);
+                          an exact multiple of the granularity.
         quality_targets:  Quality targets to meet.
-        granularity:      Minimum step size as a ``Decimal``.  Must be > 0.
+        granularity:      The quality step as a ``Decimal``; positive.
         funding:          The run's funding policy (scale + maximum).
         quality_max_step: Optional maximum absolute step size per ``record()`` call.
-
-    Raises:
-        ValueError: If ``granularity <= 0``.
     """
 
     _TOWARD_WORSE:          ClassVar[int]   = 1
@@ -590,8 +593,18 @@ class QualitySearch:
         funding:          FundingPolicy,
         quality_max_step: Decimal | None = None,
     ) -> None:
-        if granularity <= 0:
-            raise ValueError(f"granularity must be > 0, got {granularity}")
+        # The resolved config guarantees the grid; a breach is a programmer
+        # error, not user input. The granularity comes first: a modulo by zero
+        # would only hide it as a division error.
+        assert granularity > 0, f"the quality granularity must be positive, got {granularity}"
+        assert quality_better % granularity == 0, (
+            f"the better endpoint {quality_better} is not an exact multiple "
+            f"of the granularity {granularity}"
+        )
+        assert quality_worse % granularity == 0, (
+            f"the worse endpoint {quality_worse} is not an exact multiple "
+            f"of the granularity {granularity}"
+        )
 
         self._funding:           FundingPolicy        = funding
         self._targets:           list[QualityTarget] = list(quality_targets)

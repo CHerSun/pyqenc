@@ -452,6 +452,39 @@ def _expected_winner(case: _Case, depths: list[int]) -> int:
     return max(depths, key=lambda depth: (_score(case, depth), -depth))
 
 
+class TestQualitySearchConstruction:
+    """The constructor's contract over generated grids: a positive step and
+    endpoints that are exact multiples of it — the grid the config layer admits.
+    """
+
+    @given(case=st_search_case())
+    def test_properties_admitted_grid_constructs_and_a_shifted_endpoint_asserts(self, case: _Case) -> None:
+        """A grid the config layer admits always constructs; an endpoint moved
+        off the granularity grid makes the constructor assert.
+
+        Bug prevented: an endpoint assert rejecting the grids the config layer
+        validates, or admitting one it rejects (issue #116).
+        """
+
+        def construct(better: Decimal, worse: Decimal) -> QualitySearch:
+            return QualitySearch(
+                quality_better   = better,
+                quality_worse    = worse,
+                quality_targets  = _targets(),
+                granularity      = case.step,
+                funding          = FUNDING,
+                quality_max_step = None,
+            )
+
+        better, worse = case.quality_at(0), case.quality_at(case.steps)
+        assert construct(better, worse).attempts == 0
+
+        off_grid = case.step / 4  # a quarter of a step: never an exact multiple of it
+        for shifted in ((better + off_grid, worse), (better, worse + off_grid)):
+            with pytest.raises(AssertionError, match="exact multiple"):
+                construct(*shifted)
+
+
 class TestQualitySearchProperties:
     """Invariants of the quality search over generated metric curves.  Every
     property goes through ``record()`` and the reported state.
