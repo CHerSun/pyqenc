@@ -280,6 +280,7 @@ class TestStrategyFingerprint:
             quality_range=(Decimal("18"), Decimal("18")),
             quality_granularity=Decimal("1"),
             quality_max_step=Decimal("4"),
+            default_quality=Decimal(18),
         )
         assert base.fingerprint == steered.fingerprint
 

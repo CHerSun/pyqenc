@@ -17,9 +17,12 @@ Covers the fixed-quality spec's config layer (Req 1–4):
 
 import argparse
 import logging
+from copy import replace
 from decimal import Decimal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from pyqenc.app_config import (
@@ -27,7 +30,7 @@ from pyqenc.app_config import (
     load_app_config,
 )
 from pyqenc.cli import _parse_quality_override
-from pyqenc.models import EncodingPlan
+from pyqenc.models import CodecConfig, EncodingPlan
 
 _DEFAULT_CONFIG = load_app_config(default_only=True)
 
@@ -337,6 +340,121 @@ class TestProfileAndCodecAlignment:
         config_dict["codecs"]["av1-10bit"]["quality_range"] = [4.5, 30]
         with pytest.raises(ValidationError, match="not an exact multiple"):
             AppConfig.model_validate(config_dict)
+
+
+class TestCodecDefaultQuality:
+    """A codec's own ``default_quality`` and ``quality_granularity`` are validated
+    with its range at load, and again on every replacement — the path the
+    encoding plan takes for a narrowed codec.  The narrowing itself is
+    ``TestOverrideApplication``: the default moves to the nearest bound, and the
+    moved value is what these rules then check.
+    """
+
+    def test_off_grid_default_quality_rejected_at_load(self) -> None:
+        """A codec ``default_quality`` off the granularity grid is rejected at
+        load, naming the codec and the nearest aligned values.
+
+        Bug prevented: the off-grid start passed config loading and reached the
+        encoding phase, where the search asserted only once the first attempt
+        had been encoded (issue #116).
+        """
+        config_dict = _DEFAULT_CONFIG.model_dump()
+        config_dict["codecs"]["h265-10bit"]["default_quality"] = 18.3
+        with pytest.raises(
+            ValidationError,
+            match=r"h265-10bit.*default_quality.*18\.3.*aligned values are 18\.0 and 18\.5",
+        ):
+            AppConfig.model_validate(config_dict)
+
+    def test_out_of_range_default_quality_rejected_at_load(self) -> None:
+        """A codec ``default_quality`` outside its own range is rejected at load,
+        naming the range.
+
+        Bug prevented: only a range narrowed by ``-q`` or a profile moved the
+        default; a default outside the codec's own range was accepted and the
+        search asserted on it (issue #116).
+        """
+        config_dict = _DEFAULT_CONFIG.model_dump()
+        config_dict["codecs"]["h265-10bit"]["default_quality"] = 32
+        with pytest.raises(
+            ValidationError,
+            match=r"default_quality 32 lies outside the quality range \[2\.0, 30\.0\]",
+        ):
+            AppConfig.model_validate(config_dict)
+
+    @pytest.mark.parametrize("granularity", ["0", "-0.5"])
+    def test_non_positive_granularity_rejected_as_a_validation_error(self, granularity: str) -> None:
+        """A zero or negative ``quality_granularity`` is a validation error
+        naming the codec.
+
+        Bug prevented: zero escaped config loading as a raw
+        ``decimal.InvalidOperation`` out of the endpoint rule's modulo, and a
+        negative value was accepted (issue #116).
+        """
+        config_dict = _DEFAULT_CONFIG.model_dump()
+        config_dict["codecs"]["h265-10bit"]["quality_granularity"] = granularity
+        with pytest.raises(
+            ValidationError,
+            match=rf"h265-10bit.*quality_granularity must be positive, got {granularity}",
+        ):
+            AppConfig.model_validate(config_dict)
+
+    def test_replaced_codec_is_revalidated(self) -> None:
+        """The encoding plan narrows a codec through ``copy.replace``, and the
+        replacement is validated like a construction: a default quality moved
+        off the grid is refused on that path too.
+
+        Bug prevented: an effective codec escaping the rule the loaded config
+        passed (issue #116).
+        """
+        codec = _DEFAULT_CONFIG.codecs["h265-10bit"]
+        with pytest.raises(ValidationError, match="not an exact multiple"):
+            replace(codec, default_quality=Decimal("18.3"))
+
+
+class TestCodecDefaultQualityProperties:
+    """The rule over generated grids."""
+
+    @given(
+        granularity=st.decimals(
+            min_value=Decimal("0.05"), max_value=Decimal("5"), places=2,
+            allow_nan=False, allow_infinity=False,
+        ),
+        start=st.integers(min_value=-50, max_value=50),
+        width=st.integers(min_value=1, max_value=40),
+        offset=st.integers(min_value=0, max_value=40),
+    )
+    def test_properties_default_on_the_grid_inside_the_range_constructs(
+        self, granularity: Decimal, start: int, width: int, offset: int,
+    ) -> None:
+        """A range of whole steps admits exactly the defaults that are whole
+        steps inside it.
+
+        Bug prevented: a default on the grid and inside the range rejected, or
+        one off the grid or beyond an endpoint accepted (issue #116).
+        """
+
+        def codec(default: Decimal) -> CodecConfig:
+            return CodecConfig(
+                name               = "generated",
+                quality_label      = "Q",
+                quality_granularity = granularity,
+                quality_range      = (
+                    Decimal(start) * granularity, Decimal(start + width) * granularity,
+                ),
+                default_quality    = default,
+                default_preset     = "p",
+                presets            = ("p",),
+            )
+
+        default = Decimal(start + offset) * granularity
+        if offset <= width:
+            assert codec(default).default_quality == default
+        else:
+            with pytest.raises(ValidationError, match="lies outside the quality range"):
+                codec(default)
+        with pytest.raises(ValidationError, match="not an exact multiple"):
+            codec(default + granularity / 10)
 
 
 # ---------------------------------------------------------------------------

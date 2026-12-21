@@ -340,6 +340,8 @@ codecs:
 
 A key the config does not declare — a codec entry placed outside `codecs:`, a misspelled key — is an error at load instead of being ignored.
 
+Three of these values are checked at load: `quality_granularity` must be positive, and `default_quality` must be an exact multiple of it and lie inside `quality_range` — the quality search starts from the default quality and records it like every proposal. A narrowed range (`-q`, a profile's `quality_range`) keeps a `default_quality` it excludes by moving it to the nearest bound.
+
 The search algorithm always moves toward `quality_range[0]` to improve quality and toward `quality_range[1]` to reduce it (find efficiency). This works for both CRF-style (lower=better) and bitrate-style (higher=better) codecs.
 
 ### The search

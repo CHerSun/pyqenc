@@ -22,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -827,21 +828,27 @@ def quality_alignment_error(
     value:      Decimal,
     granularity: Decimal,
     owner:      str,
+    rule:       str = (
+        "Range endpoints are attempted verbatim by the quality search, so they "
+        "must sit on the granularity grid."
+    ),
 ) -> str | None:
     """Return the misalignment error line for *value*, or ``None`` when aligned.
 
-    An effective-range endpoint must be an exact multiple of the codec's
-    quality granularity at every layer that supplied it (codec, profile,
-    CLI override): the search treats range boundaries as sentinel candidates
-    and can attempt an endpoint verbatim, so a misaligned value would reach
-    ``to_output_args`` — whose contract requires already-quantized values —
-    and feed fractional values to integer-step encoders.
+    A quality the search takes as it is given — an effective-range endpoint at
+    every layer that supplied it (codec, profile, CLI override), or the default
+    quality it starts from — must be an exact multiple of the codec's quality
+    granularity: a misaligned value would reach ``to_output_args``, whose
+    contract requires already-quantized values, and feed fractional values to
+    integer-step encoders.
 
     Args:
-        value:       The endpoint value to check.
+        value:       The quality value to check.
         granularity: The codec's quality granularity (the required step).
         owner:       Error-message prefix naming the violating layer
                      (e.g. ``"Codec 'av1'"``).
+        rule:        The closing sentence saying why *value* must sit on the
+                     grid.
 
     Returns:
         The full error line, or ``None`` when *value* sits on the grid.
@@ -853,8 +860,7 @@ def quality_alignment_error(
     return (
         f"{owner}: quality value {value} is not an exact multiple of the "
         f"granularity {granularity}; nearest aligned values are {below} and {above}. "
-        f"Range endpoints are attempted verbatim by the quality search, so they "
-        f"must sit on the granularity grid."
+        f"{rule}"
     )
 
 
@@ -879,7 +885,8 @@ class CodecConfig(Model):
 
     Attributes:
         name:            Codec identifier (e.g., ``'h264-8bit'``, ``'h265-10bit'``).
-        default_quality: Default quality parameter value for this codec.
+        default_quality: The quality the search starts from: an exact multiple of
+                         ``quality_granularity`` inside ``quality_range``.
         default_preset:  Default preset used when a strategy pattern omits the preset part
                          (e.g. ``'h265*'`` expands using each codec's ``default_preset``).
                          Must be one of the values in ``presets``.
@@ -890,7 +897,7 @@ class CodecConfig(Model):
                          (99 Mbit/s = best, 0 = worst).  Order is preserved as-is from config.
         quality_label:       Human-readable label for the quality parameter used in logs
                              and plots (e.g. ``'CRF'``, ``'CQ'``).
-        quality_granularity: Step size for the quality search algorithm.  CRF/CQ codecs
+        quality_granularity: Step size for the quality search algorithm, positive.  CRF/CQ codecs
                              typically use ``0.5``; QP-based codecs prefer ``1.0`` (integer
                              steps).  The search result is rounded to the nearest multiple
                              of this value.
@@ -984,6 +991,54 @@ class CodecConfig(Model):
             )
             if error is not None:
                 raise ValueError(error)
+        return self
+
+    @field_validator("quality_granularity")
+    @classmethod
+    def _validate_quality_granularity(cls, value: Decimal, info: ValidationInfo) -> Decimal:
+        """Require a positive ``quality_granularity`` — the grid is undefined otherwise.
+
+        A field validator, so it runs before every model validator that
+        divides by the granularity.
+
+        Raises:
+            ValueError: If ``quality_granularity`` is zero or negative.
+        """
+        if value <= 0:
+            codec = info.data.get("name")
+            owner = f"Codec '{codec}': " if codec else ""
+            raise ValueError(f"{owner}quality_granularity must be positive, got {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_default_quality(self) -> Self:
+        """Require ``default_quality`` on the granularity grid and inside ``quality_range``.
+
+        The quality search starts from ``default_quality`` and records it like
+        every proposal it makes, so a start off the grid or outside the range
+        cannot be searched; it is rejected here, where the field can be named.
+
+        Raises:
+            ValueError: If ``default_quality`` is not an exact multiple of
+                ``quality_granularity``, or lies outside ``quality_range``.
+        """
+        owner = f"Codec '{self.name}' default_quality"
+        error = quality_alignment_error(
+            self.default_quality,
+            self.quality_granularity,
+            owner,
+            rule=(
+                "The quality search starts from the default quality and records it "
+                "like every proposal, so it must sit on the granularity grid."
+            ),
+        )
+        if error is not None:
+            raise ValueError(error)
+        if not min(self.quality_range) <= self.default_quality <= max(self.quality_range):
+            raise ValueError(
+                f"{owner} {self.default_quality} lies outside the quality range "
+                f"[{self.quality_range[0]}, {self.quality_range[1]}]."
+            )
         return self
 
     @property
