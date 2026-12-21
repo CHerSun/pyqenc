@@ -403,24 +403,37 @@ class TestQualitySearch:
             search.record(_START, _tm(vmaf_min=80.0))
 
     def test_error_handling_off_grid_quality_asserts(self) -> None:
-        """A quality between grid points is a programming error: proposals
-        are grid points and the encoding loop quantizes its first quality."""
+        """A quality between grid points is a programming error: the search
+        proposes grid points only, and the first quality — the codec's default
+        — is judged here like every later proposal.
+
+        Bug prevented: an off-grid quality entering the records, where the
+        step arithmetic rounds it onto a neighbouring grid point (issue #116).
+        """
         search = _search(_target(_VMAF_MIN, 95.0))
 
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match="not a grid point"):
             search.record(Decimal("18.3"), _tm(vmaf_min=80.0))
         assert search.attempts == 0
 
     def test_error_handling_out_of_range_quality_asserts(self) -> None:
-        """A quality outside the range is a programming error: the search
-        proposes inside the range and the codec clamps its default quality."""
-        search = _search(_target(_VMAF_MIN, 95.0))
+        """A quality outside the range is a programming error on both sides and
+        whichever endpoint is the better one: a CRF-like range (the lower value
+        is better) and a bitrate-like one (the higher value is better).
 
-        with pytest.raises(AssertionError):
-            search.record(Decimal("5.5"), _tm(vmaf_min=96.0))
-        with pytest.raises(AssertionError):
-            search.record(Decimal("30.5"), _tm(vmaf_min=80.0))
-        assert search.attempts == 0
+        Bug prevented: a quality beyond an endpoint entering the records as if
+        it were the endpoint itself (issue #116).
+        """
+        for better, worse, outside in (
+            (_BETTER, _WORSE, (Decimal("5.5"), Decimal("30.5"))),
+            (Decimal("20000"), Decimal("1000"), (Decimal("500"), Decimal("20500"))),
+        ):
+            search = _search(_target(_VMAF_MIN, 95.0), better=better, worse=worse)
+
+            for quality in outside:
+                with pytest.raises(AssertionError, match="outside the quality range"):
+                    search.record(quality, _tm(vmaf_min=96.0))
+            assert search.attempts == 0
 
 
 class TestCodecConfigQualityLogPadding:

@@ -584,6 +584,81 @@ class TestFixedDegenerateSinglePoint:
         )
 
 
+def _searched_strategy(
+    *,
+    default_quality: Decimal,
+    better:      Decimal = _D("18.0"),
+    worse:       Decimal = _D("19.0"),
+    granularity: Decimal = _D("0.5"),
+) -> _Strategy:
+    """A strategy mock over a searched domain that starts at *default_quality*."""
+    codec = _MM()
+    codec.quality_better      = better
+    codec.quality_worse       = worse
+    codec.default_quality     = default_quality
+    codec.quality_granularity = granularity
+    codec.quality_max_step    = None
+    codec.quality_label       = "CRF"
+    codec.quality_log_padding = 4
+    strategy = _MM()
+    strategy.display_name.return_value = "test-strategy"
+    strategy.safe_name.return_value    = "test_strategy"
+    strategy.codec = codec
+    return _cast(_Strategy, strategy)
+
+
+def _fake_first_attempt(tmp_path: Path, quality: Decimal) -> None:
+    """The file a real encoder leaves for the chunk's first attempt — the loop
+    reads its size before the search records it."""
+    attempt = tmp_path / "encoding" / "test_strategy" / _EC.format_attempt_file_name("chunk_001", quality)
+    attempt.parent.mkdir(parents=True, exist_ok=True)
+    attempt.write_bytes(b"fake mkv")
+
+
+class TestFirstQualityIsJudgedByTheSearch:
+    """The encoding loop keeps no grid knowledge of its own: the codec's default
+    quality reaches ``QualitySearch.record()`` as it is, and a breached one
+    asserts there."""
+
+    def test_error_handling_off_grid_default_quality_asserts_at_record(self, tmp_path: Path) -> None:
+        """A codec default quality between grid points asserts when the first
+        attempt is recorded — the loop neither checks nor repairs it.
+
+        Bug prevented: ``Decimal.quantize`` rounds to the granularity's
+        exponent, not to its multiples, so an off-grid default passed for a
+        grid point (issue #116).
+        """
+        _fake_first_attempt(tmp_path, _D("18.3"))
+        targets = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)]
+        with pytest.raises(AssertionError, match="not a grid point"):
+            _run_encode_with_targets(
+                tmp_path, targets=targets, measure_attempts=True,
+                strategy=_searched_strategy(default_quality=_D("18.3")),
+            )
+
+    def test_error_handling_default_quality_outside_the_range_asserts_at_record(self, tmp_path: Path) -> None:
+        """A codec default quality outside the range asserts when the first
+        attempt is recorded, whichever endpoint is the better one.
+
+        Bug prevented: a default quality beyond an endpoint walking the range
+        as if it were a grid point of it (issue #116).
+        """
+        targets = [QualityTarget(identity=MetricStatKey.parse("vmaf-min"), value=95.0)]
+        for index, (better, worse, granularity, default) in enumerate((
+            (_D("18.0"), _D("19.0"), _D("0.5"), _D("17.5")),    # CRF-like: the lower value is better
+            (_D("20000"), _D("1000"), _D("500"), _D("500")),    # bitrate-like: the higher value is better
+        )):
+            work_dir = tmp_path / f"case{index}"
+            _fake_first_attempt(work_dir, default)
+            with pytest.raises(AssertionError, match="outside the quality range"):
+                _run_encode_with_targets(
+                    work_dir, targets=targets, measure_attempts=True,
+                    strategy=_searched_strategy(
+                        default_quality=default, better=better, worse=worse, granularity=granularity,
+                    ),
+                )
+
+
 def _run_encode_with_targets(
     tmp_path: Path,
     *,
