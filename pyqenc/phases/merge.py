@@ -1433,7 +1433,7 @@ class MergePhase(Phase[MergePhaseResult]):
             for row in summaries:
                 # The measurement opt-out renders no verdict (nothing was
                 # measured); empty metrics under measurement ON stay a miss —
-                # the swallowed-measurement row (§132). The verdict is the
+                # the swallowed-measurement row (#78). The verdict is the
                 # live one: hard targets on the merged output, a missed
                 # winner from the encoding phase's tally — the same rules as
                 # the completion report.

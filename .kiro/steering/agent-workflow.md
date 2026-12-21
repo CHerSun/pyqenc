@@ -24,12 +24,15 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
 - A long-running command (a live pipeline run, a suite, an encode) writes its output to a log file outside the repo, and its progress is read from that file. Never pipe a live command's output straight into `tail` or another filter: a pipe shows nothing until the command ends, so a slow run and a hung one look the same. Watching the log with `tail -f` is fine.
 - Before reading slowness as a hang, check what the process is doing — its CPU time, and the child processes it has started.
 
-## Project backlog (`TODO.md`)
+## Project backlog (GitHub Issues)
 
-- Known issues and findings awaiting a design decision live in `TODO.md` in the project root.
-- Entries there are marked "needs thinking" — they are observations with evidence, not work orders: discuss the approach with the user before implementing any of them.
-- TODO.md holds open items only. Once a plan covering an item is finalized (or the item is fixed), remove the item outright — no "resolved" sections, no rewording into a historical record. Git history and specs are the record.
-- Keep the file current: record new notable findings there.
+- Known issues and findings awaiting a design decision live in the repository's GitHub issues — one issue per finding, its evidence in the body.
+- Four labels in two independent pairs; each applies only where it is true, and an issue that fits none carries no label:
+  - `high` / `low` — priority, at most one per issue: `high` do next (a confirmed defect with real consequences, or something blocking daily work); `low` parked (small or cosmetic payoff, or explicitly unlikely). No label is the normal priority.
+  - `research` / `fast` — the kind of work: `research` investigation before design, the deliverable a finding; `fast` a quick win — small, bounded, the fix evident.
+- Issues are "needs thinking" — they are observations with evidence, not work orders: discuss the approach with the user before implementing any of them.
+- The backlog holds open items only. Once a plan covering an item is finalized (or the item is fixed), close the issue — the commit or pull request names it (`#N`, `closes #N`); no rewording into a historical record. Git history and specs are the record.
+- Keep the backlog current: record new notable findings as issues.
 
 ## Docs follow the change
 

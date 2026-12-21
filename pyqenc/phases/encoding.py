@@ -156,7 +156,7 @@ class AttemptSidecar(Model):
 
     ``probe`` records which probe facts (frame count / crop / resolved
     scale) produced the attempt — the substrate for a future
-    preserve-where-meaningful invalidation revision (TODO §159); today
+    preserve-where-meaningful invalidation revision (#99); today
     the optimization ladder wipes the shared namespace wholesale on a
     probe-facts change, so the recorded value never differs at read
     time. REQUIRED: a sidecar missing it is a pre-scale-format attempt

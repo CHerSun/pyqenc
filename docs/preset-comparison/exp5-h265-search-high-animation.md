@@ -61,13 +61,13 @@ Readings from the delivered numbers:
 - The one bar nothing fully holds is `vmaf-min` (92.7): delivered 91.69 /
   90.97 / 90.31 for slow / medium / fast — a single-frame floor the plain
   profile cannot fully hold (the floor value derives from the h265-crisp
-  calibration measurement, §152); some chunks
+  calibration measurement, #94); some chunks
   bottom out at the CRF 6.0 range floor chasing it.
 - The cheaper presets converge at deeper CRFs, so their NON-binding stats
   ride above slow's: psnr-medians +0.40/+0.42, ssim +0.08…+0.12 — visible
   headroom that partly explains their +18–24% size.
 - Self-consistency: `slow` converged at median CRF 17.5 — the same number
-  the §152 calibration opposite runs produced for plain h265 under crisp
+  the #94 calibration opposite runs produced for plain h265 under crisp
   bars.
 
 ## Verdict

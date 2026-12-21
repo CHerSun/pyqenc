@@ -1,5 +1,5 @@
 """Unit tests for ``format_table`` — the single plain-text table mechanism
-(unified-quality-summaries Req 10, TODO §119).
+(unified-quality-summaries Req 10, #74).
 
 The util's exact output IS its contract: alignment, gaps, rule rows, bare
 columns, suffix-safe truncation, and pipe-preserving rules are each pinned

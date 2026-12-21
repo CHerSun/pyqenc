@@ -1,4 +1,4 @@
-"""Plain-text table formatting — the single alignment mechanism (TODO §119).
+"""Plain-text table formatting — the single alignment mechanism (#74).
 
 Logger-plain by contract: no ANSI, no borders, 2-space column gaps, dash
 rule rows under the headers. Widths are ``len()``-based, so cells must

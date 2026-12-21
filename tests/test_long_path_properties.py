@@ -23,7 +23,7 @@ from pyqenc.utils.long_path import _EXT_PREFIX, _MAX_PATH, LongPath
 # before a separator or end-of-string is excluded: Windows path normalization
 # (ntpath.abspath → GetFullPathName) strips it, so such strings name paths
 # that cannot exist on NTFS — outside the idempotence property's domain
-# (found live 2026-10-05; TODO §91).
+# (found live 2026-10-05; #65).
 _path_str = st.text(min_size=1).filter(
     lambda s: "\x00" not in s and s.strip() and not re.search(r"\s[/\\]|\s$", s)
 )

@@ -202,7 +202,7 @@ reasoning that follows from it.
 - **Result.** Source A: one step short in 11 chunks against V3's 3, +0.6 % of
   the video. Source B: −0.1 %.
 - **Reasoning.** The deltas belong to the metrics and the scorer, not to the
-  search (TODO §177).
+  search (#112).
 
 ### H14 — The default opening holds on other encoders
 

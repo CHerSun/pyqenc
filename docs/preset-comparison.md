@@ -19,7 +19,7 @@ global verdicts.
   quality, so the tail columns are read alongside the medians, not as
   footnotes.
 - Encode time = `metrics.yaml` dotted key `encoding.<strategy>`
-  (concurrency 1). Deltas inside the §152-derived `acceptance_delta`
+  (concurrency 1). Deltas inside the #94-derived `acceptance_delta`
   (vmaf 0.15 / psnr 0.24 / ssim 0.07 / vif 0.25) are measurement noise,
   marked `≈`. The bars were derived from p10/median-class deltas; `min` is
   a single-worst-frame statistic with wider noise (and the compared worst

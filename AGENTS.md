@@ -26,7 +26,7 @@ Product:
 
 Process:
 
-- `agent-workflow.md` — approach approval, versioning/commits/branching, git, TODO-backlog rules, docs follow the change, the tests gate
+- `agent-workflow.md` — approach approval, versioning/commits/branching, git, the backlog rules (GitHub Issues), docs follow the change, the tests gate
 - `agent-specs.md` — spec authoring: EARS notation, folder lifecycle
 - `agent-testing.md` — test rules (PyTest + Hypothesis, black-box); mandatory read before touching tests
 
@@ -58,7 +58,7 @@ Local:
 
 ## Work state
 
-- `TODO.md` — the backlog (keep the `Last known = N` tail marker updated)
+- GitHub Issues — the backlog (`gh issue list`; labels `research` / `high` / `low` / `fast`)
 - `tests/README.md` — test organization
 
 ## Working

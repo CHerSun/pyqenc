@@ -323,7 +323,7 @@ Before adding a new dependency:
 3. **Consider alternatives**: Are there lighter alternatives?
 4. **Document**: Add to this file with justification
 
-Routine `uv lock --upgrade` stays within current majors; taking a NEW major of any dependency is a deliberately reviewed pass (see TODO.md).
+Routine `uv lock --upgrade` stays within current majors; taking a NEW major of any dependency is a deliberately reviewed pass (see #62).
 
 ### Approved Dependencies
 
