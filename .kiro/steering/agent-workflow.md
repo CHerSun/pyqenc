@@ -32,7 +32,8 @@ Process rules: approval, versioning, commits, the backlog, and the tests gate.
   - `research` / `fast` — the kind of work: `research` investigation before design, the deliverable a finding; `fast` a quick win — small, bounded, the fix evident.
 - Issues are "needs thinking" — they are observations with evidence, not work orders: discuss the approach with the user before implementing any of them.
 - The backlog holds open items only. Once a plan covering an item is finalized (or the item is fixed), close the issue — the commit or pull request names it (`#N`, `closes #N`); no rewording into a historical record. Git history and specs are the record.
-- Keep the backlog current: record new notable findings as issues.
+- Keep the backlog current. A new finding is never filed on the agent's own: it is proposed to the user — what was found, the evidence, a title and a label — and becomes an issue on their approval.
+- New data for an existing issue is added to that issue directly, as a short comment carrying the evidence.
 
 ## Text posted to GitHub
 
